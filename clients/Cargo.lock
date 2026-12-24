@@ -1149,7 +1149,7 @@ dependencies = [
 
 [[package]]
 name = "freefall-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "cosmic-text",
@@ -1175,7 +1175,7 @@ dependencies = [
 
 [[package]]
 name = "freefall-client-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "freefall-protocol",
  "getrandom 0.4.4",
@@ -1186,7 +1186,7 @@ dependencies = [
 
 [[package]]
 name = "freefall-lines"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "freefall-pycompat",
  "serde_json",
@@ -1194,7 +1194,7 @@ dependencies = [
 
 [[package]]
 name = "freefall-linux"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "freefall-client-core",
  "futures-util",
@@ -1207,7 +1207,7 @@ dependencies = [
 
 [[package]]
 name = "freefall-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1215,7 +1215,7 @@ dependencies = [
 
 [[package]]
 name = "freefall-pycompat"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "fancy-regex",
 ]

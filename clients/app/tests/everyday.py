@@ -47,9 +47,14 @@ def browser() -> None:
     apps = Path(os.environ["HOME"]) / ".local/share/applications"
     apps.mkdir(parents=True)
     program = os.environ["DRIVON_TEST_CHROMIUM"]
+    # As slow as on a busy computer: nothing may be typed into the app in front until then.
+    wait = 0 if "CI" in os.environ else 14  # GitHub's own computers are slow enough
+    slow = Path(os.environ["HOME"]) / "chromium"
+    slow.write_text(f'#!/bin/sh\n[ -e "$0.started" ] || sleep {wait}\ntouch "$0.started"\nexec "{program}" "$@"\n')
+    slow.chmod(0o755)
     flags = "--no-sandbox --no-first-run --no-default-browser-check --disable-sync --disable-search-engine-choice-screen --disable-gpu --password-store=basic"
     (apps / "chromium.desktop").write_text(
-        f"[Desktop Entry]\nType=Application\nName=Chromium\nGenericName=Web Browser\nExec={program} {flags} %U\n"
+        f"[Desktop Entry]\nType=Application\nName=Chromium\nGenericName=Web Browser\nExec={slow} {flags} %U\n"
         "MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;\nStartupWMClass=chromium-browser\n"
     )
     config = Path(os.environ["HOME"]) / ".config/mimeapps.list"

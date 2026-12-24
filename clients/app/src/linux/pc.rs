@@ -127,8 +127,8 @@ fn running(asked: &str) -> Option<(App, Win)> {
 fn opened_window(before: &[u32], fits: &dyn Fn(&Win) -> bool) -> Option<Win> {
     let start = Instant::now();
     let mut any: Option<Win> = None;
-    // A big app that starts cold needs its time.
-    while start.elapsed() < Duration::from_secs(12) {
+    // A big app that starts cold needs its time, on a slow computer a lot of it.
+    while start.elapsed() < Duration::from_secs(30) {
         any = None;
         for w in app_windows().into_iter().filter(|w| w.shown) {
             let new = !before.contains(&w.id);
@@ -357,6 +357,9 @@ impl Pc {
             if matches!(what, Target::Url(_)) {
                 page_loaded(w.id, before.iter().position(|b| *b == w.id).map(|i| titles[i].clone()));
             }
+        } else if front && was.is_some() && front_window() == was {
+            // Nothing came. What is typed next is not for the app still there.
+            return Err("open_not_in_front".into());
         }
         Ok(Opened {
             kind: what.kind(),
