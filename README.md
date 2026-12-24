@@ -269,7 +269,8 @@ model. The two speak over a connection that stays on your PC.
 
 ## Build it
 
-You need Rust 1.92 or later, Python 3.13 and, on Ubuntu or Debian:
+You need Rust 1.92 or later, Python 3.13 and PipeWire 1.0 or later. On Ubuntu
+24.04 or Debian 13:
 
 ```sh
 sudo apt install build-essential pkg-config clang libgtk-3-dev libwebkit2gtk-4.1-dev \
@@ -286,8 +287,9 @@ cargo build --release --manifest-path clients/Cargo.toml -p freefall-app
 python3 scripts/package.py all clients/target/release/drivon dist
 ```
 
-A package needs the glibc it was built with or a newer one, so build it on
-Ubuntu 22.04.
+A package built this way needs the glibc of your system or a newer one. The
+released ones are linked with Zig for older systems too, as
+`.github/workflows/linux.yml` shows.
 
 Tests:
 
@@ -299,8 +301,8 @@ DRIVON_TEST_PYTHON=$DRIVON_PYTHON cargo test --manifest-path clients/Cargo.toml 
 `clients/app/tests/desktop.py` and `everyday.py` use the built app on a virtual
 X11 desktop, with a scripted model and a recorded voice: a text editor, a
 spreadsheet, a chat page, a password field and a calculator.
-`.github/workflows/linux.yml` runs the tests, builds the packages on Ubuntu
-22.04, installs the .deb and uses it. A tag such as `v0.1.0` runs all of that,
+`.github/workflows/linux.yml` runs the tests, builds the packages, then
+installs the .deb on Ubuntu 22.04 and 24.04 and uses it. A tag such as `v0.1.0` runs all of that,
 and only if it passes puts the packages on the Releases page.
 
 ## Help and contributing
