@@ -46,7 +46,7 @@ def browser() -> None:
     apps = Path(os.environ["HOME"]) / ".local/share/applications"
     apps.mkdir(parents=True)
     program = os.environ["DRIVON_TEST_CHROMIUM"]
-    flags = "--no-sandbox --no-first-run --disable-gpu --password-store=basic"
+    flags = "--no-sandbox --no-first-run --no-default-browser-check --disable-sync --disable-search-engine-choice-screen --disable-gpu --password-store=basic"
     (apps / "chromium.desktop").write_text(
         f"[Desktop Entry]\nType=Application\nName=Chromium\nGenericName=Web Browser\nExec={program} {flags} %U\n"
         "MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;\nStartupWMClass=chromium-browser\n"

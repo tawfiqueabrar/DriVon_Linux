@@ -100,7 +100,7 @@ jobs:
           drivon --version
           python3 -m venv model && model/bin/pip install -q websockets
           echo "DRIVON_TEST_PYTHON=$PWD/model/bin/python" >> "$GITHUB_ENV"
-          echo "DRIVON_TEST_CHROMIUM=$(command -v google-chrome chromium | head -1)" >> "$GITHUB_ENV"
+          echo "DRIVON_TEST_CHROMIUM=$(command -v chromium chromium-browser google-chrome | head -1)" >> "$GITHUB_ENV"
       - name: Write in a text editor, typed and in Live
         run: /usr/bin/python3 clients/app/tests/desktop.py /usr/bin/drivon pictures/desktop
       - name: Everyday tasks

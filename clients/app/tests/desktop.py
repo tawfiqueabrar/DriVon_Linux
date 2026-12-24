@@ -108,6 +108,8 @@ def until(what: str, check, seconds: float = 40) -> float:
     while not check():
         if time.monotonic() - start > seconds:
             picture("failed")
+            shown = sh("xdotool", "search", "--onlyvisible", "--name", ".*", "getwindowname", "%@", "getwindowclassname", "%@")
+            print("windows:", shown.splitlines(), flush=True)
             raise SystemExit(f"never: {what}\neditor: {editor()!r}")
         time.sleep(0.05)
     took = time.monotonic() - start
