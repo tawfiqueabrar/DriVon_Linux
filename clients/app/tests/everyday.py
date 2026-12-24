@@ -153,7 +153,8 @@ def use() -> None:
 
         # No app named: it types into the one in front, not into DriVon's window.
         subprocess.Popen(["mousepad"])
-        until("the text editor shows", lambda: desktop.window(".*Mousepad"))
+        # In front, not only there: opening late, it would close DriVon's box while the task is typed.
+        until("the text editor shows", lambda: sh("xdotool", "getactivewindow", "getwindowname").endswith(" - Mousepad"))
         time.sleep(1)
         before = len(list(model.seen.iterdir()))
         app.ask("count for ever")
