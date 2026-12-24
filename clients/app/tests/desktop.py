@@ -25,6 +25,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 EXE, PICTURES = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 BRAIN = os.environ.get("DRIVON_TEST_PYTHON", sys.executable)
+# The desktop under test has its own home: folders named by the caller (GitHub names XDG_CONFIG_HOME) would bypass it.
+LEFT_OUT = (
+    "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "DISPLAY",
+    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+)
 
 
 def own_desktop() -> None:
@@ -32,7 +37,7 @@ def own_desktop() -> None:
     home = tempfile.mkdtemp(prefix="drivon-user-")
     runtime = Path(home) / "run"
     runtime.mkdir(mode=0o700)
-    env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "DISPLAY")}
+    env = {k: v for k, v in os.environ.items() if k not in LEFT_OUT}
     env |= {"HOME": home, "XDG_RUNTIME_DIR": str(runtime), "XDG_SESSION_TYPE": "x11", "DRIVON_OWN_DESKTOP": "1"}
     env |= {"XDG_CURRENT_DESKTOP": "GNOME", "GTK_MODULES": "", "LANG": "C.UTF-8"}
     screen = ["xvfb-run", "-a", "-s", "-screen 0 1440x900x24"]
