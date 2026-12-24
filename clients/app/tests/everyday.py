@@ -73,6 +73,16 @@ def office() -> None:
     (user / "registrymodifications.xcu").write_text(
         f'<?xml version="1.0" encoding="UTF-8"?>\n<oor:items {names}>{"".join(items)}</oor:items>\n'
     )
+    # Some builds ask how the window should look, whatever is written above.
+    first = subprocess.Popen(["soffice", "--calc", "--norestore"])
+    until("LibreOffice started once", lambda: desktop.window(".*LibreOffice Calc"), 60)
+    time.sleep(6)
+    for w in sh("xdotool", "search", "--onlyvisible", "--name", "Preferred User Interface").split():
+        sh("xdotool", "windowactivate", "--sync", w, "key", "Escape")
+        time.sleep(1)
+    w = sh("xdotool", "search", "--onlyvisible", "--name", "LibreOffice Calc").split()[0]
+    sh("xdotool", "windowactivate", "--sync", w, "key", "ctrl+q")
+    first.wait(30)
 
 
 def dark_part(path: Path, box: list[int]) -> float:
