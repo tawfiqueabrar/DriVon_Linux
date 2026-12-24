@@ -1,0 +1,45 @@
+[package]
+name = "freefall-app"
+description = "DriVon for Linux: tray app, voice, Live, overlay"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.92"
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "freefall_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "drivon"
+path = "src/main.rs"
+
+[dependencies]
+freefall-client-core.workspace = true
+freefall-protocol.workspace = true
+freefall-lines.workspace = true
+freefall-linux.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+getrandom.workspace = true
+base64 = "=0.22.1"
+# The overlay is painted in software: tiny-skia for shapes, cosmic-text for
+# text in any script. Both are pure Rust and run in tests on any OS.
+tiny-skia = "=0.12.0"
+cosmic-text = "=0.19.0"
+
+# The app's windows: GTK 3 and WebKitGTK 4.1, which every desktop has.
+tao = "=0.38.0"
+wry = "=0.58.2"
+gtk = "=0.19.0"
+gdkx11 = "=0.19.0"
+libc = "0.2"
+# The icon in the panel, over D-Bus.
+tray-icon = { version = "=0.28.0", default-features = false, features = ["ksni"] }
+# Sound: PulseAudio or PipeWire's stand-in for it, else ALSA.
+cpal = { version = "=0.18.2", features = ["pulseaudio"] }
+x11rb.workspace = true
+zbus.workspace = true
+# One GET, to check an API key.
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls", "platform-verifier"] }

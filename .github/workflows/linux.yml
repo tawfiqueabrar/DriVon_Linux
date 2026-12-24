@@ -1,0 +1,158 @@
+# Tests DriVon and builds its Linux packages. One push starts one run, and a
+# newer push ends it. A tag such as v0.1.0 also puts the packages on the
+# Releases page.
+name: Linux
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: "1.98.1"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  app:
+    name: App and packages
+    # The oldest system the packages run on: they need the glibc they were built with.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Libraries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential pkg-config clang libgtk-3-dev libwebkit2gtk-4.1-dev \
+            libasound2-dev libpipewire-0.3-dev libdbus-1-dev at-spi2-core espeak-ng xvfb
+      - name: The brain, for the tests
+        run: |
+          python -m pip install --disable-pip-version-check -e ".[dev]"
+          echo "DRIVON_TEST_PYTHON=$(python -c 'import sys; print(sys.executable)')" >> "$GITHUB_ENV"
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy,rustfmt --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            clients/target
+          key: rust-${{ hashFiles('clients/Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: rust-${{ hashFiles('clients/Cargo.lock') }}-
+      - name: Build the packages
+        run: |
+          cargo build --locked --release --manifest-path clients/Cargo.toml -p freefall-app
+          python scripts/package.py all clients/target/release/drivon dist
+      # Kept before they are tried, so a failed try can be looked into.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: DriVon-packages
+          path: dist
+          compression-level: 0
+          retention-days: 14
+      - name: Format, Clippy and the Rust tests, with the real brain
+        run: |
+          cargo fmt --all --check --manifest-path clients/Cargo.toml
+          cargo clippy --locked --manifest-path clients/Cargo.toml --workspace --all-targets
+          dbus-run-session -- xvfb-run -a cargo test --locked --manifest-path clients/Cargo.toml --workspace
+
+  desktop:
+    name: Use it on ${{ matrix.os }}
+    needs: app
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: DriVon-packages
+          path: dist
+      - name: Install it
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ./dist/DriVon-Linux-x64.deb xvfb openbox picom xdotool xinput \
+            x11-xserver-utils imagemagick python3-gi python3-venv gir1.2-atspi-2.0 dbus-x11 mousepad \
+            libreoffice-calc gnome-calculator zenity
+          drivon --version
+          python3 -m venv model && model/bin/pip install -q websockets
+          echo "DRIVON_TEST_PYTHON=$PWD/model/bin/python" >> "$GITHUB_ENV"
+          echo "DRIVON_TEST_CHROMIUM=$(command -v google-chrome chromium | head -1)" >> "$GITHUB_ENV"
+      - name: Write in a text editor, typed and in Live
+        run: /usr/bin/python3 clients/app/tests/desktop.py /usr/bin/drivon pictures/desktop
+      - name: Everyday tasks
+        if: matrix.os == 'ubuntu-24.04' && !cancelled()
+        run: /usr/bin/python3 clients/app/tests/everyday.py /usr/bin/drivon pictures/everyday
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: pictures-${{ matrix.os }}
+          path: pictures
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Remove it
+        run: |
+          sudo apt-get remove -y -q drivon
+          ! command -v drivon
+          test ! -e /usr/lib/drivon
+
+  brain:
+    name: Brain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: |
+          python -m pip install --disable-pip-version-check -e ".[dev]"
+          python -m pytest -p no:cacheprovider
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [app, desktop, brain]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: DriVon-packages
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # Published on GitHub's page already? Then it only needs its files.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --prerelease=false --latest --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" dist/* --verify-tag --repo "$GITHUB_REPOSITORY" --title "DriVon $TAG" \
+              --notes "Download DriVon-Linux-x64.deb (Ubuntu, Mint, Debian) or the .tar.gz (others). The README has the install steps."
+          fi

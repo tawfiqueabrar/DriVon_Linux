@@ -1,0 +1,20 @@
+[Desktop Entry]
+Type=Application
+Name=DriVon
+GenericName=Voice assistant
+Comment=Talk, and your computer does it
+Exec=drivon
+Icon=drivon
+Terminal=false
+Categories=Utility;Accessibility;
+Keywords=voice;agent;assistant;speech;live;
+StartupNotify=false
+Actions=live;stop;
+
+[Desktop Action live]
+Name=Start or stop Live
+Exec=drivon --live
+
+[Desktop Action stop]
+Name=Stop everything
+Exec=drivon --stop
