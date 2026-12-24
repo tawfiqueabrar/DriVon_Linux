@@ -148,6 +148,64 @@ fn opened_window(before: &[u32], fits: &dyn Fn(&Win) -> bool) -> Option<Win> {
     any
 }
 
+/// Is the page in this browser window still an empty area of one colour? The
+/// tabs, the address, the bookmarks and a notice above it and the "Waiting for …"
+/// below it don't count.
+fn blank_page(x: &X11, id: u32) -> Option<bool> {
+    const TOP: i32 = 230;
+    const BOTTOM: i32 = 48;
+    const SIDE: i32 = 24;
+    let w = x.windows().into_iter().find(|w| w.id == id && w.shown)?;
+    let l = x.layers().into_iter().find(|l| l.id == w.frame)?;
+    let [left, top, width, height] = w.visible_rect().map(|v| v as i32);
+    let part = [
+        left - l.rect[0] + SIDE,
+        top - l.rect[1] + TOP,
+        width - 2 * SIDE,
+        height - TOP - BOTTOM,
+    ];
+    if part[2] < 100 || part[3] < 100 {
+        return None;
+    }
+    Some(one_colour(&x.window_image(&l, part).ok()?.data))
+}
+
+fn one_colour(bgra: &[u8]) -> bool {
+    let (dots, _) = bgra.as_chunks::<4>();
+    dots.iter().filter(|d| d[..3] != dots[0][..3]).nth(200).is_none()
+}
+
+/// A browser's window is there long before its page, and keys pressed until
+/// then are lost. `was` is the window's title before the link was opened, if it
+/// had been there already.
+fn page_loaded(id: u32, was: Option<String>) {
+    let Ok(x) = X11::connect() else { return };
+    let _ = x.redirect_all();
+    let start = Instant::now();
+    let (mut title, mut changed) = (was.clone().unwrap_or_else(|| x.title(id)), start);
+    // The title goes from the old page's, if any, to a stand-in, to the new page's.
+    let mut left = if was.is_some() { 2 } else { 1 };
+    let mut calm = 0;
+    while calm < 3 && start.elapsed() < Duration::from_secs(8) {
+        std::thread::sleep(Duration::from_millis(100));
+        let now = x.title(id);
+        if now != title {
+            // A window that is still starting has no title at all.
+            left -= i32::from(left > 0 && !title.is_empty());
+            (title, changed, calm) = (now, Instant::now(), 0);
+        }
+        // Until the title changes, this may still be the page from before.
+        let old = was.as_ref() == Some(&title) && left == 2 && start.elapsed() < Duration::from_millis(2500);
+        let there = match blank_page(&x, id) {
+            _ if old => false,
+            Some(false) => true,
+            // A page can be empty, or nearly so.
+            _ => left == 0 && changed.elapsed() > Duration::from_millis(1500),
+        };
+        calm = if there { calm + 1 } else { 0 };
+    }
+}
+
 /// On Wayland no program sees the windows. AT-SPI knows the active one.
 mod wayland {
     use super::*;
@@ -232,6 +290,7 @@ impl Pc {
         let was = front_window();
         let before: Vec<u32> = app_windows().iter().map(|w| w.id).collect();
         let by = |id: Option<String>| move |w: &Win| id.is_some() && apps::of_window(w).map(|e| e.id) == id;
+        let titles: Vec<String> = before.iter().map(|w| x.title(*w)).collect();
         let is_new = |w: &Win| !before.contains(&w.id);
         let win = match what {
             Target::Url(u) => {
@@ -294,6 +353,9 @@ impl Pc {
                 }
             } else {
                 x.raise(w.id);
+            }
+            if matches!(what, Target::Url(_)) {
+                page_loaded(w.id, before.iter().position(|b| *b == w.id).map(|i| titles[i].clone()));
             }
         }
         Ok(Opened {
@@ -443,5 +505,22 @@ impl Platform for Pc {
             .filter(|w| w.shown)
             .map(|w| w.visible_rect())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_page_has_one_colour() {
+        let mut page = [250, 250, 250, 255].repeat(10_000);
+        assert!(one_colour(&page));
+        assert!(one_colour(&[]));
+        // A cursor or a spinner is no page yet; a line of text is.
+        page[4000..4400].fill(0);
+        assert!(one_colour(&page));
+        page[4000..6000].fill(0);
+        assert!(!one_colour(&page));
     }
 }

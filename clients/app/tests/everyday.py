@@ -28,6 +28,7 @@ SAID: list[str] = []
 
 class Page(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        time.sleep(3)  # like a page on a slow line: what is typed before it is there is lost
         self.send_response(200)
         self.send_header("content-type", "text/html")
         self.end_headers()
