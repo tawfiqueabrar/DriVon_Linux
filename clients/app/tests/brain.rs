@@ -184,6 +184,21 @@ fn a_typed_task_types_in_the_app() {
 }
 
 #[test]
+fn the_screen_is_looked_at_only_when_there_is_something_to_do() {
+    let script = serde_json::json!({"say": {"write hello": ["type \"hello\"\ndone \"typed it\"\n"]}});
+    let Some(mut b) = bench("idle", 18771, script, Mode::Background) else {
+        return;
+    };
+    std::thread::sleep(Duration::from_millis(3500));
+    let before = b.pc.world().pictures;
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(b.pc.world().pictures, before, "nothing to do, and still it looks");
+    b.session.ask(text("write hello"));
+    b.until("typed", |b| b.did("background Notepad: unicode 5 chars"));
+    assert!(b.pc.world().pictures > before, "it acted on an old picture");
+}
+
+#[test]
 fn live_acts_while_the_user_is_still_talking() {
     let script = serde_json::json!({"live": [{"after_chunks": 20, "lines": ["click @\"Save\""]}]});
     let Some(mut b) = bench("live", 18785, script, Mode::Background) else {

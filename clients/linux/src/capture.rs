@@ -3,6 +3,7 @@
 //! shared, only that app's windows are painted, on black.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -15,12 +16,43 @@ use crate::frame::{Bgra, Changes, MAX_EDGE, cover, fit, over};
 use crate::x11::{Layer, X11, e};
 
 /// Password fields, in screen pixels, that are painted black.
-pub type Covers = Arc<Mutex<Vec<[f64; 4]>>>;
+pub type Covers = Arc<Covered>;
+
+#[derive(Default)]
+pub struct Covered {
+    pub areas: Mutex<Vec<[f64; 4]>>,
+    /// Goes up with every picture that differs from the one before: only then
+    /// can there be a new field.
+    pub changes: AtomicU64,
+    /// The `changes` that were looked at last.
+    pub looked: AtomicU64,
+}
+
+impl Covered {
+    /// The first picture after a pause: what was hidden before it says nothing
+    /// about now, so wait until the fields were looked for again.
+    fn look_again(&self) {
+        let want = self.changes.fetch_add(1, Ordering::SeqCst) + 1;
+        let start = Instant::now();
+        while self.looked.load(Ordering::SeqCst) < want && start.elapsed() < LOOK {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    pub fn now(&self) -> Vec<[f64; 4]> {
+        self.areas.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
 
 /// A window's own picture starts as a copy of what was on the screen there.
 /// The app paints over it within this time; until then a private picture
 /// waits.
 const PAINTED: Duration = Duration::from_millis(500);
+
+/// No picture for this long is a pause.
+const PAUSE: Duration = Duration::from_secs(1);
+/// The longest a picture waits for the look for password fields.
+const LOOK: Duration = Duration::from_millis(900);
 
 pub struct X11Capture {
     x: X11,
@@ -34,6 +66,7 @@ pub struct X11Capture {
     composited: bool,
     /// The last picture of a region, for spots no window covers.
     last: Option<([f64; 4], Bgra)>,
+    grabbed: Option<Instant>,
 }
 
 impl X11Capture {
@@ -52,6 +85,7 @@ impl X11Capture {
             layered: layered.is_ok(),
             seen: HashMap::new(),
             last: None,
+            grabbed: None,
         })
     }
 
@@ -232,6 +266,10 @@ impl Capture for X11Capture {
     }
 
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+        if self.grabbed.is_none_or(|t| t.elapsed() > PAUSE) {
+            self.covers.look_again();
+        }
+        self.grabbed = Some(Instant::now());
         let [sw, sh] = self.x.root_size();
         let region = common(plan.region.map(|v| v.round() as i32), [0, 0, sw, sh]).ok_or("no display")?;
         let (mut img, owner) = match (&plan.keep, self.target) {
@@ -240,12 +278,12 @@ impl Capture for X11Capture {
             (Some(_), Some(t)) => (self.private(t, plan, region)?, Some(t)),
             _ => return Err("Private mode without a bound target".into()),
         };
-        {
-            let covers = self.covers.lock().unwrap_or_else(|e| e.into_inner());
-            cover(&mut img, region.map(f64::from), &covers);
-        }
+        cover(&mut img, region.map(f64::from), &self.covers.now());
         let img = fit(img, MAX_EDGE);
         let changed = self.changes.next(&img);
+        if !changed.is_empty() {
+            self.covers.changes.fetch_add(1, Ordering::SeqCst);
+        }
         Ok(Frame {
             jpeg: img.jpeg()?,
             width: img.width,

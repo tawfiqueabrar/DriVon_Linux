@@ -59,6 +59,13 @@ pub trait Platform: Send + Sync {
     /// Wait until the last click or key has done its work: the app answers
     /// again and no other window is coming to the front.
     fn settle(&self) {}
+    /// The user stopped: end what waits or types on another thread.
+    fn halt(&self) {}
+    /// Whether taking pictures can end and begin again unseen. On Wayland the
+    /// desktop would ask the user again.
+    fn capture_can_rest(&self) -> bool {
+        false
+    }
     /// Give the keyboard back to the user's app if one of DriVon's own windows
     /// has it, so that nothing is typed into DriVon itself.
     fn hand_over(&self) -> Result<(), String> {

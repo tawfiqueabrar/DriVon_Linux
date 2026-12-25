@@ -52,7 +52,12 @@ def browser() -> None:
     slow = Path(os.environ["HOME"]) / "chromium"
     slow.write_text(f'#!/bin/sh\n[ -e "$0.started" ] || sleep {wait}\ntouch "$0.started"\nexec "{program}" "$@"\n')
     slow.chmod(0o755)
-    flags = "--no-sandbox --no-first-run --no-default-browser-check --disable-sync --disable-search-engine-choice-screen --disable-gpu --password-store=basic"
+    # Its own profile, which says the browser crashed: it then shows a bubble over
+    # the page that is not there yet.
+    profile = Path(os.environ["HOME"]) / "profile"
+    (profile / "Default").mkdir(parents=True)
+    (profile / "Default/Preferences").write_text('{"profile": {"exit_type": "Crashed"}}')
+    flags = f"--user-data-dir={profile} --no-sandbox --no-first-run --no-default-browser-check --disable-sync --disable-search-engine-choice-screen --disable-gpu --password-store=basic"
     (apps / "chromium.desktop").write_text(
         f"[Desktop Entry]\nType=Application\nName=Chromium\nGenericName=Web Browser\nExec={slow} {flags} %U\n"
         "MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;\nStartupWMClass=chromium-browser\n"

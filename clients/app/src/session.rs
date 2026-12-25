@@ -315,6 +315,12 @@ pub const NOT_OURS: &str = "Another program is answering on the brain's port and
                             DriVon started. Nothing was sent to it.";
 const NOT_PRIVATE: &str = "Show the shared app's window";
 const HEARTBEAT: f64 = 1.0;
+/// After the last thing that needs the screen, it is looked at this much longer.
+const AWAKE: f64 = 3.0;
+/// The longest that words wait for a new picture of the screen.
+const FIRST_LOOK: f64 = 1.2;
+/// After this long without need of the screen, its capture is taken down too.
+const CAPTURE_RESTS: f64 = 30.0;
 /// A command older than this is dropped when its target changed meanwhile.
 const STALE: f64 = 1.5;
 
@@ -331,6 +337,15 @@ struct Run {
     verified: bool,
     started: f64,
     capture_go: Arc<AtomicBool>,
+    /// The screen is looked at until then. With nothing to do it is not.
+    awake_until: f64,
+    woke_at: f64,
+    /// A picture went up since then.
+    looked: bool,
+    /// What was asked before that picture.
+    unasked: VecDeque<Ask>,
+    /// The brain works on a task.
+    task_on: bool,
     /// Frames per second the capture thread aims at, times 100.
     pace: Arc<AtomicU64>,
     jobs: Sender<Job>,
@@ -417,6 +432,11 @@ impl Run {
             verified: false,
             started: clock::now(),
             capture_go,
+            awake_until: 0.0,
+            woke_at: 0.0,
+            looked: true,
+            unasked: VecDeque::new(),
+            task_on: false,
             pace,
             jobs,
             ax,
@@ -478,7 +498,8 @@ impl Run {
             if self.closing.load(Ordering::SeqCst) {
                 return Ok("closed".into());
             }
-            match self.ws.recv(Duration::from_millis(4))? {
+            let awake = self.capture_go.load(Ordering::SeqCst) || !self.verified;
+            match self.ws.recv(Duration::from_millis(if awake { 4 } else { 20 }))? {
                 Some(Incoming::Text(t)) => self.event(&t)?,
                 Some(Incoming::Binary(b)) => {
                     if self.verified
@@ -504,7 +525,18 @@ impl Run {
             if self.confirm.as_ref().is_some_and(|(_, end)| now >= *end) {
                 self.answer(false)?;
             }
-            if self.verified && now - self.state_at > 0.5 {
+            if self.verified {
+                if self.busy(now) {
+                    self.wake(now);
+                } else if now > self.awake_until {
+                    self.capture_go.store(false, Ordering::SeqCst);
+                }
+                // The screen cannot be seen: the brain says so better than silence.
+                if !self.looked && now - self.woke_at > FIRST_LOOK {
+                    self.first_look()?;
+                }
+            }
+            if self.capture_go.load(Ordering::SeqCst) && now - self.state_at > 0.5 {
                 self.state_at = now;
                 let _ = self.ax.send(AxJob::Focus {
                     after: self.last_cmd.clone(),
@@ -514,7 +546,39 @@ impl Run {
         }
     }
 
+    /// Something is going on that needs to see the screen.
+    fn busy(&self, now: f64) -> bool {
+        self.live.is_some()
+            || self.task_on
+            || self.planning
+            || self.running.is_some()
+            || !self.queue.is_empty()
+            || !self.held.is_empty()
+            || self.confirm.is_some()
+            || now - self.mic_at < 1.0
+    }
+
+    /// Look at the screen, now and for a while.
+    fn wake(&mut self, now: f64) {
+        self.awake_until = now + AWAKE;
+        if !self.capture_go.swap(true, Ordering::SeqCst) {
+            self.woke_at = now;
+            self.looked = false;
+            self.state_at = 0.0;
+        }
+    }
+
+    /// The brain has seen the screen as it is: now it may hear what was asked.
+    fn first_look(&mut self) -> Result<(), String> {
+        self.looked = true;
+        while let Some(a) = self.unasked.pop_front() {
+            self.asked(a)?;
+        }
+        Ok(())
+    }
+
     fn end(&mut self) {
+        self.platform.halt();
         self.capture_go.store(false, Ordering::SeqCst);
         self.closing.store(true, Ordering::SeqCst);
         self.ticket.fetch_add(1, Ordering::SeqCst);
@@ -644,7 +708,7 @@ impl Run {
                 }
                 self.verified = true;
                 self.id = Some(c.session.clone());
-                self.capture_go.store(true, Ordering::SeqCst);
+                self.wake(now);
                 if !self.cfg.memory.is_empty() {
                     let m = json!({"text": self.cfg.memory});
                     self.send(ev::MEMORY_SET, &m)?;
@@ -733,6 +797,7 @@ impl Run {
             }
             ev::TASK_UPDATED => {
                 if let Some(t) = data::<TaskUpdated>(env.data) {
+                    self.task_on = t.state == "active" && !self.stopped;
                     if t.state == "done" {
                         self.overlay.with(|s| {
                             if s.buddy.state != State::Error {
@@ -815,6 +880,14 @@ impl Run {
     }
 
     fn asked(&mut self, a: Ask) -> Result<(), String> {
+        if matches!(a, Ask::Text { .. } | Ask::MicEnd | Ask::Live { .. } | Ask::Insert(_)) {
+            self.wake(clock::now());
+            // The last picture may be hours old: a new one goes first.
+            if !self.looked {
+                self.unasked.push_back(a);
+                return Ok(());
+            }
+        }
         match a {
             Ask::Text { text, replay } => {
                 self.resume();
@@ -844,6 +917,7 @@ impl Run {
                 self.send(ev::LIVE_START, &json!({"provider": provider, "speak": speak}))?;
             }
             Ask::LiveStop => {
+                self.unasked.retain(|a| !matches!(a, Ask::Live { .. }));
                 self.say(Event::Hush);
                 self.send(ev::LIVE_STOP, &json!({}))?;
             }
@@ -902,6 +976,8 @@ impl Run {
     }
 
     fn stop(&mut self) -> Result<(), String> {
+        self.unasked.clear();
+        self.task_on = false;
         self.halt(Some((NackScope::Escape, true)));
         self.stopped = true;
         self.clear_ink(true)?;
@@ -926,6 +1002,9 @@ impl Run {
             .map(|c| c.cmd_id)
             .collect();
         self.ticket.fetch_add(1, Ordering::SeqCst);
+        if nack.is_some() {
+            self.platform.halt();
+        }
         if let Some((NackScope::UserInput, _)) = &nack {
             self.taken = true;
         }
@@ -957,7 +1036,11 @@ impl Run {
     fn shot(&mut self, s: Shot) -> Result<(), String> {
         self.capture_error = None;
         let same = s.changed.as_ref().is_some_and(Vec::is_empty);
-        if same && s.at - self.last_sent < HEARTBEAT {
+        if self.looked && same && s.at - self.last_sent < HEARTBEAT {
+            return Ok(());
+        }
+        // Taken before the screen was needed again.
+        if !self.looked && s.at < self.woke_at {
             return Ok(());
         }
         self.last_sent = s.at;
@@ -991,6 +1074,9 @@ impl Run {
             });
         } else if self.live.is_some() && !same {
             let _ = self.ax.send(AxJob::Warm { map });
+        }
+        if !self.looked {
+            self.first_look()?;
         }
         Ok(())
     }
@@ -1412,17 +1498,20 @@ fn capture_loop(
 ) {
     p.thread();
     let done = || closing.load(Ordering::SeqCst);
-    let mut cap = loop {
-        match p.capture(bound.as_ref().map(|b| b.binding)) {
-            Ok(c) => break c,
-            Err(e) => {
-                if done() || tx.send(Msg::CaptureFailed(e)).is_err() {
-                    return;
+    let begin = || {
+        loop {
+            match p.capture(bound.as_ref().map(|b| b.binding)) {
+                Ok(c) => return Some(c),
+                Err(e) => {
+                    if done() || tx.send(Msg::CaptureFailed(e)).is_err() {
+                        return None;
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
                 }
-                std::thread::sleep(Duration::from_secs(1));
             }
         }
     };
+    let Some(mut cap) = begin() else { return };
     cap.refresh();
     let displays = cap.displays();
     if tx.send(Msg::Displays(displays)).is_err() {
@@ -1436,10 +1525,23 @@ fn capture_loop(
         },
         None => CaptureScope::FullScreen { display: 1 },
     });
+    let mut cap = Some(cap);
+    let mut used = clock::now();
     while !done() {
         let t0 = clock::now();
-        if go.load(Ordering::SeqCst) {
-            let shot = one_shot(p, &mut *cap, bound.as_ref(), &mut guard, t0);
+        if !go.load(Ordering::SeqCst) {
+            // While it is set up, every window draws into a picture of its own
+            // and password fields are looked for.
+            if t0 - used > CAPTURE_RESTS && p.capture_can_rest() {
+                cap = None;
+            }
+        } else {
+            used = t0;
+            if cap.is_none() {
+                cap = begin();
+            }
+            let Some(cap) = &mut cap else { return };
+            let shot = one_shot(p, &mut **cap, bound.as_ref(), &mut guard, t0);
             let msg = match shot {
                 Ok(s) => Msg::Shot(s),
                 Err(e) => Msg::CaptureFailed(e),
@@ -1614,6 +1716,9 @@ fn ax_loop(p: &dyn Platform, bound: Option<App>, tx: &Sender<Msg>, rx: &Receiver
             return;
         }
     };
+    // When the last look for the keyboard's place ended, how long it took and
+    // what had run before it.
+    let mut focused: (f64, f64, Option<String>) = (0.0, 0.0, None);
     // The last read, while nothing has run since: (when, app, map, elements).
     let mut warm: Option<(f64, App, Mapping, Vec<AxElement>)> = None;
     let mut read = |app: &App, m: &Mapping| -> Option<(Vec<AxElement>, bool)> {
@@ -1723,7 +1828,16 @@ fn ax_loop(p: &dyn Platform, bound: Option<App>, tx: &Sender<Msg>, rx: &Receiver
                 if later(|j| matches!(j, AxJob::Focus { .. })) {
                     continue;
                 }
-                tx.send(Msg::Focus(points.focus(), after))
+                // Some apps never say what has the keyboard, and all of the
+                // window is read to find it. Not again and again for nothing.
+                let t0 = clock::now();
+                if after == focused.2 && t0 - focused.0 < (focused.1 * 8.0).min(3.0) {
+                    continue;
+                }
+                let f = points.focus();
+                let now = clock::now();
+                focused = (now, now - t0, after.clone());
+                tx.send(Msg::Focus(f, after))
             }
         };
         if sent.is_err() {

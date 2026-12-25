@@ -46,6 +46,44 @@ const MAX_DEPTH: usize = 50;
 /// Children looked at of one parent: lists of thousands show a few dozen.
 const MAX_CHILDREN: usize = 400;
 const MAX_TEXT: i32 = 500;
+/// Elements asked about at once. An app answers in the thread that draws it:
+/// with more, it could do nothing else until it had answered them all.
+const AT_ONCE: usize = 24;
+/// An app that did not answer is left alone for this long.
+const LEFT_ALONE: Duration = Duration::from_secs(3);
+
+/// Apps that did not answer, by bus name, and since when.
+static SILENT: Mutex<Vec<(String, Instant)>> = Mutex::new(vec![]);
+
+fn silent(bus: &str) -> bool {
+    let mut s = SILENT.lock().unwrap_or_else(|e| e.into_inner());
+    s.retain(|(_, t)| t.elapsed() < LEFT_ALONE);
+    s.iter().any(|(b, _)| b == bus)
+}
+
+fn fell_silent(bus: &str) {
+    if !silent(bus) {
+        let mut s = SILENT.lock().unwrap_or_else(|e| e.into_inner());
+        s.push((bus.into(), Instant::now()));
+    }
+}
+
+fn timed_out(why: &str) -> bool {
+    why.contains("timed out") || why.contains("timeout")
+}
+
+/// `join_all`, a few at a time.
+async fn in_turns<F: Future>(all: impl IntoIterator<Item = F>) -> Vec<F::Output> {
+    let mut all = all.into_iter();
+    let mut out = vec![];
+    loop {
+        let some: Vec<F> = all.by_ref().take(AT_ONCE).collect();
+        if some.is_empty() {
+            return out;
+        }
+        out.extend(join_all(some).await);
+    }
+}
 
 fn e<E: std::fmt::Display>(err: E) -> String {
     format!("at-spi: {err}")
@@ -248,13 +286,19 @@ impl Bus {
         B: Serialize + DynamicType,
         R: DeserializeOwned + Type,
     {
-        self.conn
+        if silent(&o.bus) {
+            return Err("the app does not answer".into());
+        }
+        let answer = self
+            .conn
             .call_method(Some(o.bus.as_str()), o.path.as_str(), Some(iface), method, body)
             .await
-            .map_err(e)?
-            .body()
-            .deserialize::<R>()
-            .map_err(e)
+            .map_err(e);
+        // A press that opened a dialog may answer only when it closes.
+        if iface != ACTION && answer.as_ref().is_err_and(|why| timed_out(why)) {
+            fell_silent(&o.bus);
+        }
+        answer?.body().deserialize::<R>().map_err(e)
     }
 
     async fn prop<T>(&self, o: &Obj, iface: &str, name: &str) -> Option<T>
@@ -356,7 +400,7 @@ impl Bus {
             }
             level.truncate(MAX_NODES - out.len());
             let parents: Vec<usize> = level.iter().map(|l| l.0).collect();
-            let seen = join_all(level.into_iter().map(|(_, o)| self.basics(o))).await;
+            let seen = in_turns(level.into_iter().map(|(_, o)| self.basics(o))).await;
             let shown = seen
                 .into_iter()
                 .zip(parents)
@@ -366,7 +410,7 @@ impl Bus {
                     n.parent = p;
                     self.details(n, window)
                 });
-            let mut nodes = join_all(shown).await;
+            let mut nodes = in_turns(shown).await;
             if window.is_some() {
                 hide_passwords(&mut nodes);
             }
@@ -382,6 +426,41 @@ impl Bus {
                 let at = out.len();
                 level.extend(n.kids.drain(..).map(|k| (at, k)));
                 out.push(n);
+            }
+        }
+        out
+    }
+
+    /// The password fields under `root`. Asks for nothing else, so it costs the
+    /// app far less than `walk`.
+    async fn passwords(&self, root: Obj) -> Vec<[i32; 4]> {
+        let start = Instant::now();
+        let (mut out, mut level, mut seen) = (vec![], vec![root], 0);
+        for _ in 0..MAX_DEPTH {
+            level.truncate(MAX_NODES - seen);
+            if level.is_empty() || start.elapsed() > READ {
+                break;
+            }
+            seen += level.len();
+            let kids = in_turns(level.into_iter().map(|o| async move {
+                let n = self.basics(o).await.filter(|n| has(&n.states, state::SHOWING))?;
+                let o = n.obj.as_ref()?;
+                if n.role == PASSWORD {
+                    return Some((self.extents(o, None).await, vec![]));
+                }
+                let mut kids = if has(&n.states, state::MANAGES_DESCENDANTS) {
+                    vec![]
+                } else {
+                    self.children(o).await
+                };
+                kids.truncate(MAX_CHILDREN);
+                Some((None, kids))
+            }))
+            .await;
+            level = vec![];
+            for (found, kids) in kids.into_iter().flatten() {
+                out.extend(found);
+                level.extend(kids);
             }
         }
         out
@@ -428,7 +507,7 @@ impl Bus {
                 Ok(true) => Ok(()),
                 Ok(false) => Err("bad_command: the app refused the press".into()),
                 // A press that opened a dialog may answer only when it closes.
-                Err(why) if why.contains("timed out") || why.contains("timeout") => Ok(()),
+                Err(why) if timed_out(&why) => Ok(()),
                 Err(why) => Err(why),
             }
         })
@@ -853,17 +932,32 @@ impl Atspi {
         None
     }
 
-    /// Password fields of an app, and the app that is in front on Wayland.
-    pub fn secrets(&mut self, pid: u32) -> Vec<[f64; 4]> {
-        let mut out = vec![];
-        for (f, origin) in self.frames(pid) {
-            for n in block_on(self.bus.walk(vec![f], None, origin)) {
-                if n.role == PASSWORD && n.rect[2] > 0 && n.rect[3] > 0 {
-                    out.push(n.rect.map(f64::from));
-                }
+    /// Password fields of an app. None: it does not answer now.
+    pub fn secrets(&mut self, pid: u32) -> Option<Vec<[f64; 4]>> {
+        let mut out: Vec<[i32; 4]> = vec![];
+        let frames = self.frames(pid);
+        for (f, origin) in frames {
+            let bus = f.bus.clone();
+            if origin.is_some() {
+                // GTK 4 does not say which fields are secret: their text shows it.
+                let nodes = block_on(self.bus.walk(vec![f], None, origin));
+                out.extend(nodes.iter().filter(|n| n.role == PASSWORD).map(|n| n.rect));
+            } else {
+                out.extend(block_on(self.bus.passwords(f)));
+            }
+            if silent(&bus) {
+                return None;
             }
         }
-        out
+        if self.pids.iter().any(|(bus, p)| same_app(*p, pid) && silent(bus)) {
+            return None;
+        }
+        Some(
+            out.into_iter()
+                .filter(|r| r[2] > 0 && r[3] > 0)
+                .map(|r| r.map(f64::from))
+                .collect(),
+        )
     }
 
     /// The process whose window says it is the active one: how the app in

@@ -3,7 +3,7 @@
 
 use std::os::fd::AsRawFd;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use freefall_linux::display::{DisplayServer, server};
 use freefall_linux::wayland;
@@ -73,6 +73,9 @@ fn keymap(x: &X11) -> Keymap {
         .unwrap_or_default()
 }
 
+/// How long after a change of the keyboard the keys are looked up again.
+const MOVED: Duration = Duration::from_millis(300);
+
 const LOCKS: [u16; 4] = [0, 2, 16, 18]; // Caps Lock, Num Lock, both
 
 fn mask(k: &Hotkey) -> u16 {
@@ -124,6 +127,17 @@ fn grab(x: &X11, keys: &Keys, had: &mut Vec<Grabbed>) -> Vec<String> {
     failed
 }
 
+/// Whether the shortcuts are on other keys now than those that were taken.
+fn moved(x: &X11, keys: &Keys, had: &[Grabbed]) -> bool {
+    let map = keymap(x);
+    let now: Vec<(u8, u16)> = keys
+        .iter()
+        .flatten()
+        .filter_map(|k| Some((map.key(k.keysym()?)?, mask(k))))
+        .collect();
+    now != had.iter().map(|g| (g.0, g.1)).collect::<Vec<_>>()
+}
+
 fn is_down(x: &X11, code: u8) -> bool {
     x.conn
         .query_keymap()
@@ -135,6 +149,8 @@ fn is_down(x: &X11, code: u8) -> bool {
 fn run_x11(x: &X11, changes: &Receiver<Change>, mut sleeper: Sleeper, to: &Sender<In>) {
     let mut keys: Keys = [None, None, None];
     let mut had = vec![];
+    // The keyboard changed: look then whether the keys moved.
+    let mut check: Option<Instant> = None;
     loop {
         for (new, answer) in changes.try_iter() {
             keys = new;
@@ -160,21 +176,32 @@ fn run_x11(x: &X11, changes: &Receiver<Change>, mut sleeper: Sleeper, to: &Sende
                         let _ = to.send(In::Hot(Hot::TalkUp));
                     }
                     // The key repeated while it was held: not new presses.
-                    while let Ok(Some(_)) = x.conn.poll_for_event() {}
+                    while let Ok(Some(e)) = x.conn.poll_for_event() {
+                        if matches!(e, Event::MappingNotify(_)) {
+                            check.get_or_insert_with(|| Instant::now() + MOVED);
+                        }
+                    }
                 }
                 // Another layout: the keys may have moved. Many of these come
-                // at once, and DriVon's own typing makes some.
+                // at once, and DriVon's own typing makes some. A press that
+                // comes with them counts like any other.
                 Ok(Some(Event::MappingNotify(m))) if m.request != x11rb::protocol::xproto::Mapping::POINTER => {
-                    std::thread::sleep(Duration::from_millis(300));
-                    while let Ok(Some(_)) = x.conn.poll_for_event() {}
-                    grab(x, &keys, &mut had);
+                    check.get_or_insert_with(|| Instant::now() + MOVED);
                 }
                 Ok(Some(_)) => {}
                 Ok(None) => break,
                 Err(e) => return eprintln!("shortcuts: {e}"),
             }
         }
-        sleeper.wait(x.conn.stream().as_raw_fd(), None);
+        if check.is_some_and(|t| Instant::now() >= t) {
+            check = None;
+            if moved(x, &keys, &had) {
+                grab(x, &keys, &mut had);
+                continue;
+            }
+        }
+        let wait = check.map(|t| t.saturating_duration_since(Instant::now()) + Duration::from_millis(1));
+        sleeper.wait(x.conn.stream().as_raw_fd(), wait);
     }
 }
 

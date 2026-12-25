@@ -1,6 +1,7 @@
 //! The computer the session acts on.
 
 use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{Accessibility, Capture, Input};
@@ -8,6 +9,7 @@ use freefall_client_core::privacy::{ProcessProbe, TargetBinding};
 use freefall_linux::a11y::Atspi;
 use freefall_linux::capture::X11Capture;
 use freefall_linux::display::{DisplayServer, server};
+use freefall_linux::input::{HALTS, Halt};
 use freefall_linux::proc::{self, ProcProbe};
 use freefall_linux::wayland::{WaylandCapture, WaylandInput};
 use freefall_linux::x11::{Win, X11};
@@ -126,9 +128,10 @@ fn running(asked: &str) -> Option<(App, Win)> {
 /// Wait for the window something just opened, and say whose it is.
 fn opened_window(before: &[u32], fits: &dyn Fn(&Win) -> bool) -> Option<Win> {
     let start = Instant::now();
+    let halt = Halt::begin();
     let mut any: Option<Win> = None;
     // A big app that starts cold needs its time, on a slow computer a lot of it.
-    while start.elapsed() < Duration::from_secs(30) {
+    while start.elapsed() < Duration::from_secs(30) && !halt.stopped() {
         any = None;
         for w in app_windows().into_iter().filter(|w| w.shown) {
             let new = !before.contains(&w.id);
@@ -150,18 +153,21 @@ fn opened_window(before: &[u32], fits: &dyn Fn(&Win) -> bool) -> Option<Win> {
 
 /// Is the page in this browser window still an empty area of one colour? The
 /// tabs, the address, the bookmarks and a notice above it and the "Waiting for …"
-/// below it don't count.
+/// below it don't count, and neither does what the browser shows over the page
+/// at the right, such as "Restore pages?" after it was ended the hard way.
 fn blank_page(x: &X11, id: u32) -> Option<bool> {
     const TOP: i32 = 230;
     const BOTTOM: i32 = 48;
     const SIDE: i32 = 24;
+    const BUBBLE: i32 = 460;
     let w = x.windows().into_iter().find(|w| w.id == id && w.shown)?;
     let l = x.layers().into_iter().find(|l| l.id == w.frame)?;
     let [left, top, width, height] = w.visible_rect().map(|v| v as i32);
+    let right = if width > 2 * BUBBLE { BUBBLE } else { SIDE };
     let part = [
         left - l.rect[0] + SIDE,
         top - l.rect[1] + TOP,
-        width - 2 * SIDE,
+        width - SIDE - right,
         height - TOP - BOTTOM,
     ];
     if part[2] < 100 || part[3] < 100 {
@@ -181,12 +187,12 @@ fn one_colour(bgra: &[u8]) -> bool {
 fn page_loaded(id: u32, was: Option<String>) {
     let Ok(x) = X11::connect() else { return };
     let _ = x.redirect_all();
-    let start = Instant::now();
+    let (start, halt) = (Instant::now(), Halt::begin());
     let (mut title, mut changed) = (was.clone().unwrap_or_else(|| x.title(id)), start);
     // The title goes from the old page's, if any, to a stand-in, to the new page's.
     let mut left = if was.is_some() { 2 } else { 1 };
     let mut calm = 0;
-    while calm < 3 && start.elapsed() < Duration::from_secs(8) {
+    while calm < 3 && start.elapsed() < Duration::from_secs(8) && !halt.stopped() {
         std::thread::sleep(Duration::from_millis(100));
         let now = x.title(id);
         if now != title {
@@ -243,8 +249,8 @@ mod wayland {
 
     /// Wait until what was opened is in front.
     pub fn opened(was: Option<u32>, id: Option<&str>) -> Option<App> {
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(10) {
+        let (start, halt) = (Instant::now(), Halt::begin());
+        while start.elapsed() < Duration::from_secs(10) && !halt.stopped() {
             if let Some(pid) = active() {
                 let fits = id.is_some_and(|id| apps::of_process(pid).is_some_and(|e| e.id == id));
                 if fits || (Some(pid) != was && start.elapsed() > Duration::from_secs(2)) {
@@ -470,6 +476,14 @@ impl Platform for Pc {
             Some(x) if x11() => self.open_x11(x, what, front),
             _ => self.open_wayland(what),
         }
+    }
+
+    fn halt(&self) {
+        HALTS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn capture_can_rest(&self) -> bool {
+        x11()
     }
 
     fn settle(&self) {

@@ -25,6 +25,8 @@ pub struct World {
     pub pressable: Vec<[f64; 4]>,
     /// What has the keyboard, as AT-SPI says.
     pub focus: Option<Focus>,
+    /// How many pictures were taken.
+    pub pictures: usize,
     /// The size of the screen that the frame shows.
     pub screen: [f64; 4],
 }
@@ -110,6 +112,7 @@ impl Capture for Hands {
             .collect()
     }
     fn grab(&mut self, _: u32, plan: &CapturePlan) -> Result<Frame, String> {
+        self.0.world().pictures += 1;
         let owner = plan.keep.as_ref().and(self.0.world().apps.first().map(|a| a.binding));
         Ok(Frame {
             jpeg: FIXTURE_JPEG.to_vec(),

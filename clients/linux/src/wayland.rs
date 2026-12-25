@@ -446,7 +446,7 @@ impl Capture for WaylandCapture {
         } else {
             crop(&whole, [0.0, 0.0], scaled(plan.region))?
         };
-        let covers = self.covers.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let covers = self.covers.now();
         let covers: Vec<[f64; 4]> = covers.into_iter().map(scaled).collect();
         cover(&mut img, scaled(plan.region), &covers);
         let img = fit(img, MAX_EDGE);

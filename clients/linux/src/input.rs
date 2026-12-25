@@ -94,10 +94,28 @@ pub fn refuse(mode: Mode) -> Option<String> {
 /// `u64::MAX`: their input cannot be watched any more.
 pub static USER_INPUT: AtomicU64 = AtomicU64::new(0);
 
+/// Goes up when the user stops DriVon: whatever takes long ends then.
+pub static HALTS: AtomicU64 = AtomicU64::new(0);
+
+/// Tells something long that it was stopped after it began.
+#[derive(Clone, Copy)]
+pub struct Halt(u64);
+
+impl Halt {
+    pub fn begin() -> Halt {
+        Halt(HALTS.load(Ordering::SeqCst))
+    }
+
+    pub fn stopped(self) -> bool {
+        HALTS.load(Ordering::SeqCst) != self.0
+    }
+}
+
 /// Watches a line being typed: it stops when the user takes over or another
 /// window comes to the front.
 pub struct TypingWatch {
     input: u64,
+    halt: Halt,
     window: Option<u32>,
 }
 
@@ -105,6 +123,7 @@ impl TypingWatch {
     pub fn new() -> TypingWatch {
         TypingWatch {
             input: USER_INPUT.load(Ordering::SeqCst),
+            halt: Halt::begin(),
             window: None,
         }
     }
@@ -114,6 +133,9 @@ impl TypingWatch {
     pub fn check(&mut self, front: Option<u32>) -> Result<(), String> {
         if USER_INPUT.load(Ordering::SeqCst) != self.input {
             return Err("interrupted: user input while typing".into());
+        }
+        if self.halt.stopped() {
+            return Err("interrupted: stopped while typing".into());
         }
         match (self.window, front) {
             (Some(w), Some(now)) if w != now => {
