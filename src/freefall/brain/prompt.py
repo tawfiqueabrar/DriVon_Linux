@@ -136,9 +136,14 @@ _WINDOWS_OPEN_LINES = """- To open an app or a folder, or to switch to an app, w
 - Prefer keyboard shortcuts inside an app: ctrl+l focuses a browser address bar, ctrl+t opens a new tab, ctrl+n a new window or document.
 - In a spreadsheet, type a whole table at once: \\t goes to the next cell and \\n to the next row (type "Item\\tPrice\\nMilk\\t2\\n")."""
 _LINUX_START_LINE = """- Press win (the Super key) to open the app search, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."""
-_LINUX_OPEN_LINES = _WINDOWS_OPEN_LINES.replace(
-    'open "Chrome", open "Notepad"', 'open "Firefox", open "Text Editor"'
-).replace("the Start menu, win or alt+tab", "the app search, win or alt+tab")
+_LINUX_OPEN_LINES = (
+    _WINDOWS_OPEN_LINES.replace('open "Chrome", open "Notepad"', 'open "Firefox", open "Text Editor"').replace(
+        "the Start menu, win or alt+tab", "the app search, win or alt+tab"
+    )
+    + """
+- A link opens in the browser in use. To open it in a browser the user named: open "Firefox https://example.com". open "new Terminal" starts one more terminal.
+- To close a window: open "its name" to bring it to the front, then press alt+f4. Never click an x of a window that is not in front."""
+)
 OPEN_COMMAND_LINE = (
     'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
     'open "Name"               (open an app or folder, or switch to an app: open "Safari")\n'

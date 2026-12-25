@@ -135,7 +135,7 @@ fn hide_passwords(level: &mut [Node]) {
     };
     let by: Vec<usize> = level.iter().filter(|n| says(n)).map(|n| n.parent).collect();
     for n in level {
-        if role(n.role, &n.states) == "field" && (says(n) || by.contains(&n.parent)) {
+        if matches!(role(n.role, &n.states), "field" | "combobox") && (says(n) || by.contains(&n.parent)) {
             n.role = PASSWORD;
             n.text = None;
         }
@@ -398,7 +398,7 @@ impl Bus {
             }
         };
         let text = async {
-            let wanted = !secret && matches!(role(n.role, &n.states), "field" | "terminal");
+            let wanted = !secret && matches!(role(n.role, &n.states), "field" | "combobox" | "terminal");
             if wanted { self.read_text(&o).await } else { None }
         };
         let (name, rect, kids, text) = join4(name, self.extents(&o, window), kids, text).await;

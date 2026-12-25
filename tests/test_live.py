@@ -1562,3 +1562,120 @@ def test_a_click_the_screen_overtook_is_looked_for_and_made_once_more():
 
     assert asyncio.run(run(1)) == (True, 2)
     assert asyncio.run(run(9)) == (False, 2)
+
+
+def picture(*boxes, size=(1200, 600)):
+    im = Image.new("RGB", size, "black")
+    for box in boxes:
+        for x in range(box[0], box[2], 7):  # strokes, as letters have
+            im.paste("white", (x, box[1], x + 3, box[3]))
+    out = BytesIO()
+    im.save(out, "JPEG", quality=80)
+    return out.getvalue()
+
+
+def test_typed_words_are_told_from_a_caret_and_a_clock():
+    from freefall.live.agent import writes
+
+    def frame(*boxes, size=(1200, 600)):
+        return Frame(picture(*boxes, size=size), *size, 0.0, 1)
+
+    empty = frame()
+    assert not writes(empty, frame(), 16)
+    assert not writes(empty, frame((40, 40, 42, 56)), 16)  # a caret
+    assert not writes(empty, frame((900, 560, 916, 574)), 16)  # the seconds of a clock
+    assert writes(empty, frame((40, 40, 150, 56)), 16)
+    assert writes(empty, frame((40, 40, 72, 56)), 4)  # a short word
+    assert writes(empty, frame(size=(800, 600)), 16)
+
+
+def typing_agent(after):
+    """An agent whose `type` lines end with the picture `after` on the screen."""
+    s, _ = local_session()
+    s.local, s.mode, s.frames_held = False, "drive", None
+    agent = LiveAgent.__new__(LiveAgent)
+    agent.s, agent.refs = s, {}
+    agent.act_lock = asyncio.Lock()
+    agent.denials, agent.last_act_t = 0, None
+    agent.seen = []
+    s.ring.push(Frame(picture(), 1200, 600, 0.0, 1))
+
+    async def live_act(lines):
+        agent.seen.append(lines[0])
+        if lines[0].startswith("type"):
+            s.ring.push(Frame(after, 1200, 600, 1.0, 2))
+        return [f"{lines[0]} (ok)"]
+
+    s.live_act = live_act
+    return agent
+
+
+def test_act_says_so_when_what_it_typed_is_not_on_the_screen(monkeypatch):
+    monkeypatch.setattr("freefall.live.agent.SHOWS_S", 0.1)
+
+    async def run(after, lines=('type "echo hello world"', "press enter")):
+        agent = typing_agent(after)
+        return await agent.tool_act(list(lines)), agent.seen
+
+    out, seen = asyncio.run(run(picture()))
+    assert not out["ok"] and "does not appear" in out["error"]
+    assert len(seen) == 1  # no Enter for words that are not there
+    out, seen = asyncio.run(run(picture((40, 40, 160, 56))))
+    assert out["ok"] and len(seen) == 2
+    assert asyncio.run(run(picture(), ['type "ls"']))[0]["ok"]  # too short to tell
+
+
+def test_a_window_is_closed_by_its_name_not_by_the_nearest_x():
+    from freefall.live.agent import CLOSES_WINDOW
+
+    for t in (
+        "close button of the terminal window",
+        "Close Firefox",
+        "x of the Chrome window",
+        "the X to close the app",
+    ):
+        assert CLOSES_WINDOW.search(t), t
+    for t in (
+        "close button",
+        "x of the Chrome tab",
+        "close the browser message",
+        "Terminal menu",
+        "Exit",
+        "window menu",
+    ):
+        assert not CLOSES_WINDOW.search(t), t
+
+
+def test_the_terminal_in_the_web_page_is_not_the_window_in_front():
+    own = {"role": "terminal", "title": "Terminal", "x": 0, "y": 40, "w": 400, "h": 300}
+
+    class Points:
+        name = "vision"
+
+        async def locate(self, target, frame):
+            return 1000, 300
+
+    async def find(target):
+        async def ax():
+            return [own]
+
+        return await Resolver(ax, Points(), lambda: object()).find(target, wait_s=0)
+
+    assert asyncio.run(find("terminal")).x == 200
+    assert asyncio.run(find("terminal in the web page")).x == 1000
+
+
+def test_a_link_read_off_the_screen_is_spelled_as_the_browser_has_it():
+    async def run(*links):
+        async def ax():
+            bar = {"role": "field", "title": "Address", "value": "tryhackme.com/room/linuxcli-aoc2025-o1fpqkvxti"}
+            return [bar | {"x": 0, "y": 0, "w": 9, "h": 9}]
+
+        r = Resolver(ax, None, lambda: None)
+        return [await r.spelled(link) for link in links]
+
+    real = "https://tryhackme.com/room/linuxcli-aoc2025-o1fpqkvxti"
+    others = ["https://tryhackme.com/room/other", "https://tryhackrne.com/room/linuxcli-aoc2025-o1fpqkvxti"]
+    # A site whose own name only looks alike stays another site.
+    others.append("https://tryhackme.c0m.example/room/linuxcli-aoc2025-o1fpqkvxti")
+    assert asyncio.run(run("https://tryhackme.com/room/linuxcli-aoc2025-01fpqkvxti", *others)) == [real, *others]

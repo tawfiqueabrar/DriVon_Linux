@@ -327,6 +327,9 @@ const STALE: f64 = 1.5;
 /// How close to the target a change counts, in pixels of the picture. The
 /// answer box just above a button changes with every letter.
 const NEAR: i64 = 8;
+/// A picture that was sent: its number, when it was taken, where it lies, and
+/// the places that changed in it (None: not known).
+type Seen = (u32, f64, Mapping, Option<Vec<[i64; 4]>>);
 
 struct Run {
     cfg: Config,
@@ -360,7 +363,7 @@ struct Run {
     ticket: Arc<AtomicU64>,
     seen: HashSet<String>,
     seq: u32,
-    frames: VecDeque<(u32, f64, Mapping, Option<Vec<[i64; 4]>>)>,
+    frames: VecDeque<Seen>,
     last_sent: f64,
     tables: VecDeque<(String, Vec<AxElement>)>,
     table_n: u64,

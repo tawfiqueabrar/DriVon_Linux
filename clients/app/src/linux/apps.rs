@@ -31,6 +31,10 @@ pub struct Entry {
     pub listed: bool,
     /// It runs in a terminal window: nobody means it by "text editor".
     pub terminal: bool,
+    /// It is a terminal itself, whatever it is called: QTerminal, Konsole.
+    pub emulator: bool,
+    /// It opens web links.
+    pub browser: bool,
 }
 
 fn stem(id: &str) -> &str {
@@ -81,6 +85,8 @@ impl Entry {
             class: get("StartupWMClass"),
             listed: a.should_show(),
             terminal: keys.boolean("Desktop Entry", "Terminal").unwrap_or(false),
+            emulator: get("Categories").split(';').any(|c| c == "TerminalEmulator"),
+            browser: get("MimeType").split(';').any(|m| m == "x-scheme-handler/https"),
             id,
             name,
             also,
@@ -128,6 +134,23 @@ impl Entry {
         // Actions of an app ("New window") have files of their own.
         sure + u32::from(self.listed) * 2 + u32::from(self.exe == short.to_lowercase())
     }
+}
+
+/// "Terminal" is any of them: the user means the one that is there.
+pub fn means_terminal(asked: &str) -> bool {
+    let a = asked.trim().to_lowercase();
+    let a = a.strip_prefix("the ").unwrap_or(&a);
+    [
+        "terminal",
+        "terminal emulator",
+        "terminal window",
+        "console",
+        "command line",
+        "command prompt",
+        "shell",
+        "cmd",
+    ]
+    .contains(&a)
 }
 
 type Known = Option<(Instant, Arc<Vec<Entry>>)>;
@@ -240,6 +263,22 @@ pub fn launch(id: &str) -> Result<(), String> {
     })
 }
 
+pub fn by_id(id: &str) -> Option<Entry> {
+    all().iter().find(|e| e.id == id).cloned()
+}
+
+/// A link in one browser.
+pub fn open_in(id: &str, uri: &str) -> Result<(), String> {
+    let app = gio::AppInfo::all()
+        .into_iter()
+        .find(|a| a.id().is_some_and(|i| i == id))
+        .ok_or("open_not_found")?;
+    app.launch_uris(&[uri], Some(&context())).map_err(|e| {
+        eprintln!("open {uri} in {id}: {e}");
+        "open_failed".to_string()
+    })
+}
+
 /// A link, a mail draft or a folder, in the app the user chose for it.
 pub fn open_uri(uri: &str) -> Result<(), String> {
     gio::AppInfo::launch_default_for_uri(uri, Some(&context())).map_err(|e| {
@@ -316,6 +355,8 @@ mod tests {
             class: class.into(),
             listed: true,
             terminal: false,
+            emulator: false,
+            browser: false,
         }
     }
 

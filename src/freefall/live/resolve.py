@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from collections import deque
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
@@ -127,6 +128,8 @@ KEY_SURFACE = re.compile(
 )
 # "Terminal menu", "terminal icon": something that is about it.
 NOT_THE_SURFACE = {"button", "link", "checkbox", "tab", "menu", "icon", "launcher", "setting", "heading", "title"}
+# One inside a web page, when the window in front may be a terminal itself.
+IN_A_PAGE = re.compile(r"\b(web|browser|page|remote|vm|attackbox|machine|firefox|chrome)\b", re.I)
 MIN_SURFACE = 200  # a canvas smaller than this, in pixels, is a drawing
 LONG_TEXT = 8  # words
 
@@ -135,6 +138,20 @@ LONG_TEXT = 8  # words
 PAGE = re.compile(r"\b(pages?|website|panes?|panels?|side|document|article|questions?|content|column|half)\b", re.I)
 SIDES = {"left": 0.25, "right": 0.75}
 LABEL_ABOVE, LABEL_FAR = 120, 260  # pixels up from a field to its label, from a button to its question
+
+
+# What an address bar shows, with or without the "https://".
+ADDRESS = re.compile(
+    r"(?:https?://)?(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?/\S+|(?:https?://)?(?:localhost|[\d.]{7,}):\d+/\S+", re.I
+)
+LOOK_ALIKE = str.maketrans("oil|", "0111")
+
+
+def alike(url: str) -> str:
+    """The site as it is, the rest with letters that look alike made one."""
+    link = re.sub(r"^https?://", "", url.strip(), flags=re.I).rstrip("/").lower()
+    site, _, rest = link.partition("/")
+    return f"{site.removeprefix('www.')}/{rest.translate(LOOK_ALIKE)}"
 
 
 def is_key_surface(target: str) -> bool:
@@ -382,6 +399,7 @@ class Resolver:
         self.frame = frame
         self.chooser = chooser  # a Decider; None disables the choice tier
         self.max_choices = max_choices
+        self.addresses: deque[str] = deque(maxlen=40)  # what address bars showed
         self.field: tuple[int, int] | None = None  # the text field found last
         self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
 
@@ -460,10 +478,33 @@ class Resolver:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def look(self) -> list[dict] | None:
+        """The elements of the app in front. The addresses among them are kept."""
+        cands = await self.ax_query()
+        for c in cands or []:
+            value = str(c.get("value") or "").strip()
+            if c.get("role") in TEXT_ROLES and ADDRESS.fullmatch(value) and value not in self.addresses:
+                self.addresses.append(value)
+        return cands
+
+    async def spelled(self, url: str) -> str:
+        """`url` as the browser spells it, when only letters that look alike
+        differ: a model reads "o1fp" on the screen as "01fp"."""
+        if self.ax_query is not None:
+            try:
+                await self.look()
+            except Exception:
+                pass  # the link opens as it is
+        for seen in reversed(self.addresses):
+            if alike(seen) == alike(url):
+                scheme = url.split("://")[0] + "://"
+                return seen if "://" in seen else scheme + seen
+        return url
+
     async def find_page(self, target: str) -> Found | None:
         """Where to turn the wheel for "the page" or "the left side"."""
         t0 = time.perf_counter()
-        cands = await self.ax_query() if self.ax_query is not None else None
+        cands = await self.look() if self.ax_query is not None else None
         at = page_point(target, cands or [])
         if at is None:
             return None
@@ -482,11 +523,13 @@ class Resolver:
             # A table can arrive while the client is answering ax.query.
             previous = self.elements.latest if self.elements is not None else None
             seq = self.ring.seq if self.ring is not None else 0  # a frame during the query wakes the retry
-            cands = await self.ax_query()
+            cands = await self.look()
             if cands is None:  # client cannot answer AX queries
                 break
             if surface:
                 own = largest(cands, "terminal")
+                if IN_A_PAGE.search(target) and not largest(cands, "document"):
+                    break  # this terminal is not the one that is meant
                 m = (own, 1.0) if own else None
             else:
                 m = match_ax(target, cands, near=self.field)

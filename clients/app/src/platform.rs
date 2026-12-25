@@ -80,7 +80,8 @@ pub trait Platform: Send + Sync {
 /// What an `open` line names, checked before anything runs.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
-    Url(String),
+    /// A link, and the browser the user named for it.
+    Url(String, Option<String>),
     Mail(String),
     Folder(&'static str),
     App(String),
@@ -115,7 +116,7 @@ impl Target {
             let host = rest.split(['/', '?', '#']).next().unwrap_or("");
             let ok = !host.is_empty() && !host.contains('@') && !t.contains([' ', '"', '\\', '<', '>', '`', '^']);
             return if ok {
-                Ok(Target::Url(t.into()))
+                Ok(Target::Url(t.into(), None))
             } else {
                 Err("open_invalid_url".into())
             };
@@ -128,6 +129,14 @@ impl Target {
             } else {
                 Ok(Target::Mail(t.into()))
             };
+        }
+        // "Firefox https://example.com": the link in that browser.
+        if let Some((browser, link)) = t.rsplit_once(' ')
+            && !browser.contains([':', '/', '\\'])
+            && let Ok(Target::Url(u, None)) = Target::parse(link)
+            && link.contains("://")
+        {
+            return Ok(Target::Url(u, Some(browser.trim().into())));
         }
         let folder = lower
             .trim_end_matches(" folder")
@@ -153,14 +162,14 @@ impl Target {
             ]
             .contains(&tld.to_ascii_lowercase().as_str())
         {
-            return Ok(Target::Url(format!("https://{t}")));
+            return Ok(Target::Url(format!("https://{t}"), None));
         }
         Ok(Target::App(t.into()))
     }
 
     pub fn kind(&self) -> &'static str {
         match self {
-            Target::Url(_) => "url",
+            Target::Url(..) => "url",
             Target::Mail(_) => "draft",
             Target::Folder(_) => "folder",
             Target::App(_) => "app",
@@ -253,11 +262,15 @@ mod tests {
     fn opens_only_links_folders_and_apps() {
         assert_eq!(
             Target::parse("https://a.example/x"),
-            Ok(Target::Url("https://a.example/x".into()))
+            Ok(Target::Url("https://a.example/x".into(), None))
         );
         assert_eq!(
             Target::parse("youtube.com"),
-            Ok(Target::Url("https://youtube.com".into()))
+            Ok(Target::Url("https://youtube.com".into(), None))
+        );
+        assert_eq!(
+            Target::parse("Firefox https://a.example/x"),
+            Ok(Target::Url("https://a.example/x".into(), Some("Firefox".into())))
         );
         assert_eq!(Target::parse("Downloads"), Ok(Target::Folder("downloads")));
         assert_eq!(Target::parse("the documents folder"), Ok(Target::Folder("documents")));
@@ -273,6 +286,8 @@ mod tests {
             "mailto:a@b.example?attach=c",
             "..\\x",
             "calc & notepad",
+            "Firefox file:///etc/passwd",
+            "-x https://a.example/ https://user@evil.example/",
         ] {
             assert!(Target::parse(bad).is_err(), "{bad}");
         }

@@ -153,6 +153,8 @@ Say it in your own words, in one sentence or several steps:
 | --- | --- |
 | Open and close apps | "Open Firefox." "Close the text editor." |
 | Look something up | "Open Firefox and look up the weather for tomorrow." |
+| Choose the browser | "Open tryhackme.com in Firefox." Without a name it uses the browser you are in. |
+| Run a command | "Click inside the terminal, type ls dash la and press enter." |
 | Write | "Open the text editor and write a thank-you note to my teacher." |
 | Fill in a table | "Open Calc and make a list with milk 2 and bread 3." |
 | Send a chat | "Open Telegram and tell Sara I am on my way." |

@@ -50,6 +50,9 @@ Tools:
   scroll X-amount Y-amount are in pixels: 0 600 goes down most of a screen, 0 -600 back up. Name the part that should move: scroll @"left page" 0 600 when the screen has two halves.
   When the same button stands there several times, say which: click @"Check button under the question about the root user". The same for fields: click @"answer box for the question about listing a directory".
   To open or switch to an app, a folder or a website: open "Chrome", open "Downloads", open "https://example.com". Never use the Start menu, Spotlight or the app switcher for that.
+  A link opens in the browser the user is in. When the user names a browser, put its name in front of the full address: open "Firefox https://example.com". open "Terminal" goes to the terminal window that is there; open "new Terminal" starts another one.
+  To close a window or an app: open "its name" to bring it to the front, then press alt+f4. To close a browser tab: press ctrl+w. Never click an x for that: it may belong to another window. "Close this terminal" means the terminal window, not the browser behind it.
+  A terminal window on this computer and a terminal inside a web page are two places. Say which one you mean: click @"terminal in the web page", or open "Terminal" and then type without a click.
   If a shortcut with ctrl, alt or cmd is refused, click the button or menu item instead.
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
@@ -60,6 +63,7 @@ Tools:
   @"target" becomes the target's centre. Drawings fade after a few seconds; Esc clears them.
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
 
+Say that something worked only when act returned ok and you see it on the screen. Never guess what a command printed: read it. If you did nothing, say so.
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
 ACT_LINE_LIMIT = 12
@@ -135,6 +139,46 @@ REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 REF_VERBS = POINTER | {"point"}
 RAW_TOLERANCE_PX = 16
 FEW_NOTCHES, NOTCH = 20, 120
+# A click on the x of a whole window: which window's is anybody's guess.
+CLOSES_WINDOW = re.compile(
+    r"(?=.*\b(?:close|x|exit)\b)(?=.*\b(?:window|terminal|browser|app|application|program|firefox|chrom(?:e|ium))\b)"
+    r"(?!.*\b(?:tab|dialog|pop-?up|message|notification|banner|ad|card|hint|panel|menu)\b)",
+    re.I,
+)
+LINK = re.compile(r'https?://[^\s"]+', re.I)
+USE_ALT_F4 = 'to close a window, open "its name" to bring it to the front, then press alt+f4'
+SHOWS_S = 2.5  # a remote desktop may take this long to show what was typed
+NOT_SHOWN = (
+    "typed, but the text does not appear on the screen: the keys probably went nowhere. Do not say that it worked. "
+    'Look at the screen. If the text is there, go on. If not, click @"terminal" or the field and type it again. '
+    "Only a password prompt in a terminal shows nothing."
+)
+
+
+def writes(before: Frame, after: Frame, chars: int) -> bool:
+    """Whether something as wide as a few typed letters is new on the screen;
+    a blinking caret or the seconds of a clock are not."""
+    if before.jpeg == after.jpeg:
+        return False
+    with Image.open(BytesIO(before.jpeg)) as a, Image.open(BytesIO(after.jpeg)) as b:
+        if a.size != b.size:
+            return True
+        diff = ImageChops.difference(a.convert("L"), b.convert("L")).point(lambda v: 255 if v > 24 else 0)
+    cells = diff.reduce((8, 16))
+    wide, row = cells.width, cells.tobytes()
+    need = max(2, min(6, chars // 2))
+    for y in range(cells.height):
+        run = gap = 0
+        for v in row[y * wide : (y + 1) * wide]:
+            if v > 6:
+                run, gap = run + gap + 1, 0
+                if run >= need:
+                    return True
+            elif run:
+                gap += 1
+                if gap > 1:  # a space between two words is one cell
+                    run = gap = 0
+    return False
 
 
 @dataclass
@@ -260,6 +304,8 @@ def act_failed(status: str) -> bool:
 
 
 class LiveAgent:
+    opened = False  # the last line opened something
+
     def __init__(
         self,
         session,
@@ -651,6 +697,8 @@ class LiveAgent:
                 parts.append(resolved[pos : m.start()])
                 desc = m.group(1) or m.group(2)
                 if desc:
+                    if verb in ("click", "double") and CLOSES_WINDOW.search(desc):
+                        return None, USE_ALT_F4
                     f = await self.resolver.find_page(desc) if verb == "scroll" else None
                     f = f or await self.resolver.find(desc)
                     if f is None:
@@ -664,6 +712,8 @@ class LiveAgent:
                 pos = m.end()
             parts.append(resolved[pos:])
             resolved = "".join(parts)
+        if verb == "open" and (link := LINK.search(resolved)):
+            resolved = resolved.replace(link[0], await self.resolver.spelled(link[0]), 1)
         frame = self.s.ring.newest()
         p = parse_line(resolved, width=frame.width if frame else None, height=frame.height if frame else None)
         if isinstance(p, Rejected):
@@ -717,6 +767,11 @@ class LiveAgent:
                     resolved, err = await self._resolve_line(line.strip())
                     if err:
                         return {"ok": False, "done": done, "error": err}
+                    if self.opened:  # its window may still be on the way to the picture
+                        t = self.last_act_t
+                        await self.s.ring.wait_for(lambda f: f.t > t + 0.15, timeout=0.5)
+                    self.opened = resolved.startswith("open")
+                    before = self.s.ring.newest()
                     out = await self.s.live_act([resolved])
                     status = out[-1] if out else "no result"
                     if status.endswith("(error: stale_target)"):
@@ -732,7 +787,34 @@ class LiveAgent:
                         if act_denied(status):
                             self.denials += 1
                         return {"ok": False, "done": done, "error": status}
-        return {"ok": True, "done": done}
+                    if not await self._shows(resolved, before):
+                        return {"ok": False, "done": done, "error": NOT_SHOWN}
+        result = {"ok": True, "done": done}
+        if any(line.lstrip().startswith("open ") for line in batch) and self.s.mode == "drive":
+            if front := self.s.state.get("frontmost_app"):
+                result["in_front"] = front  # which browser a link opened in, for one
+        return result
+
+    async def _shows(self, line: str, before: Frame | None) -> bool:
+        """Whether what a `type` line wrote can be seen. A model that is told
+        "ok" for keys that went nowhere says that the command worked."""
+        p = parse_line(line)
+        s = self.s
+        if not isinstance(p, Command) or p.verb != "type" or s.local or s.mode not in ("drive", "background"):
+            return True
+        chars = len("".join(p.args["text"].split()))
+        if before is None or chars < 4 or s.frames_held is not None:
+            return True
+        seen: dict[int, bool] = {}
+
+        def shown(f: Frame) -> bool:
+            if f.seq <= before.seq:
+                return False
+            if f.seq not in seen:
+                seen[f.seq] = writes(before, f, chars)
+            return seen[f.seq]
+
+        return await s.ring.wait_for(shown, SHOWS_S) is not None
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:
         """Draw lines only (draw.py), through the same path as act: the brain's

@@ -51,6 +51,10 @@ pub struct Bubble {
 }
 
 impl Bubble {
+    fn per_char(&self) -> f64 {
+        0.022_f64.min(0.9 / self.text.chars().count().max(1) as f64)
+    }
+
     fn typed(&self) -> f64 {
         (0.022 * self.text.chars().count() as f64).min(0.9)
     }
@@ -71,8 +75,7 @@ impl Bubble {
         if !self.says {
             return self.text.clone();
         }
-        let n = self.text.chars().count();
-        let per = 0.022_f64.min(0.9 / n.max(1) as f64);
+        let per = self.per_char();
         self.text
             .chars()
             .take(((t - self.start) / per).max(0.0) as usize)
@@ -214,8 +217,17 @@ impl Buddy {
         if text.is_empty() {
             return;
         }
-        // A transcript that grows keeps its bubble.
-        self.bubble = Some(Bubble { text, says, start: now });
+        // A transcript that grows is typed on from where it was, not again.
+        let shown = match &self.bubble {
+            Some(b) if says && b.says && b.opacity(now) > 0.0 => {
+                let same = b.text.chars().zip(text.chars()).take_while(|(a, b)| a == b).count();
+                b.shown(now).chars().count().min(same)
+            }
+            _ => 0,
+        };
+        let mut b = Bubble { text, says, start: now };
+        b.start -= shown as f64 * b.per_char();
+        self.bubble = Some(b);
     }
 
     /// Fly to `to` along an arc; the time grows with the distance.
@@ -376,6 +388,18 @@ mod tests {
         assert_eq!(b.state, State::Done);
         b.advance(Pt::default(), 1.0, 5.1);
         assert_eq!(b.state, State::Idle);
+    }
+
+    #[test]
+    fn words_that_grow_are_typed_on_not_again() {
+        let mut b = Buddy::default();
+        b.say("It printed", true, 1.0);
+        b.say("It printed hello world", true, 2.0);
+        assert_eq!(b.bubble.as_ref().unwrap().shown(2.0), "It printed");
+        b.say("It printed hello world", true, 4.0);
+        assert_eq!(b.bubble.as_ref().unwrap().shown(4.0), "It printed hello world");
+        b.say("Closing it", true, 5.0);
+        assert_eq!(b.bubble.as_ref().unwrap().shown(5.0), "");
     }
 
     #[test]

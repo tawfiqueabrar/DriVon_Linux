@@ -106,7 +106,10 @@ fn windows_of(a: TargetBinding) -> Vec<Win> {
 fn running(asked: &str) -> Option<(App, Win)> {
     let mut best: Option<(u32, Win)> = None;
     for w in app_windows() {
-        let entry = apps::of_window(&w).map_or(0, |e| e.score(asked));
+        let entry = apps::of_window(&w).map_or(0, |e| {
+            let any = apps::means_terminal(asked) && e.emulator;
+            if any { 100 } else { e.score(asked) }
+        });
         // The program's own names too: people say "chrome" and "gimp".
         let class = desktop::x().map(|x| x.class(w.id).1).unwrap_or_default();
         let own = app_score(&class, asked).max(
@@ -123,6 +126,19 @@ fn running(asked: &str) -> Option<(App, Win)> {
     }
     let (_, w) = best?;
     Some((app_of(&w)?, w))
+}
+
+/// Open a link in the browser that was `asked` for, else in the one in use,
+/// else in the user's default. Returns which one it is.
+fn open_link(link: &str, asked: Option<&str>, used: Option<Entry>) -> Result<Option<String>, String> {
+    let named = match asked {
+        Some(name) => Some(apps::find(name).filter(|e| e.browser).ok_or("open_not_found")?),
+        None => used,
+    };
+    match named {
+        Some(e) => apps::open_in(&e.id, link).map(|()| Some(e.id)),
+        None => apps::open_uri(link).map(|()| apps::opener("https")),
+    }
 }
 
 /// Wait for the window something just opened, and say whose it is.
@@ -206,7 +222,10 @@ fn page_loaded(id: u32, was: Option<String>) {
             _ if old => false,
             Some(false) => true,
             // A page can be empty, or nearly so.
-            _ => left == 0 && changed.elapsed() > Duration::from_millis(1500),
+            _ => {
+                left == 0 && changed.elapsed() > Duration::from_millis(1500)
+                    || left == 1 && changed.elapsed() > Duration::from_secs(3)
+            }
         };
         calm = if there { calm + 1 } else { 0 };
     }
@@ -267,10 +286,7 @@ impl Pc {
     fn open_wayland(&self, what: &Target) -> Result<Opened, String> {
         let was = wayland::frontmost().map(|a| a.binding.pid);
         let id = match what {
-            Target::Url(u) => {
-                apps::open_uri(u)?;
-                apps::opener("https")
-            }
+            Target::Url(u, asked) => open_link(u, asked.as_deref(), None)?,
             Target::Mail(m) => {
                 apps::open_uri(m)?;
                 apps::opener("mailto")
@@ -299,9 +315,19 @@ impl Pc {
         let titles: Vec<String> = before.iter().map(|w| x.title(*w)).collect();
         let is_new = |w: &Win| !before.contains(&w.id);
         let win = match what {
-            Target::Url(u) => {
-                apps::open_uri(u)?;
-                opened_window(&before, &by(apps::opener("https")))
+            Target::Url(u, asked) => {
+                // The browser the user is in, not the one set up for links.
+                let used = app_windows().iter().filter_map(apps::of_window).find(|e| e.browser);
+                let id = open_link(u, asked.as_deref(), used)?;
+                // Chrome installs two entries, and its window may be the other's.
+                let exe = id
+                    .as_ref()
+                    .and_then(|id| apps::by_id(id))
+                    .map(|e| e.exe)
+                    .unwrap_or_default();
+                opened_window(&before, &|w| {
+                    apps::of_window(w).is_some_and(|e| Some(&e.id) == id.as_ref() || !exe.is_empty() && e.exe == exe)
+                })
             }
             Target::Mail(m) => {
                 apps::open_uri(m)?;
@@ -314,13 +340,22 @@ impl Pc {
                 opened_window(&before, &|w| is_new(w) && files(w))
             }
             Target::App(asked) => {
+                // "new terminal": one more, not the one that is there.
+                let (asked, more) = match asked.to_lowercase().strip_prefix("new ") {
+                    Some(name) => (name.to_string(), true),
+                    None => (asked.clone(), false),
+                };
+                let asked = asked.as_str();
                 let known = apps::find(asked);
+                let shell = apps::means_terminal(asked);
                 // "Writer" is not the "WordPad" that runs, if Writer is installed.
                 let runs = running(asked).filter(|(_, w)| {
                     known.as_ref().is_none_or(|k| {
-                        apps::of_window(w).is_none_or(|e| e.id == k.id || e.score(asked) >= k.score(asked))
+                        apps::of_window(w)
+                            .is_none_or(|e| e.id == k.id || shell && e.emulator || e.score(asked) >= k.score(asked))
                     })
                 });
+                let runs = runs.filter(|_| !more);
                 if let Some((_, w)) = runs {
                     if !w.shown && !front {
                         // A minimized window has no picture and takes no input:
@@ -360,7 +395,7 @@ impl Pc {
             } else {
                 x.raise(w.id);
             }
-            if matches!(what, Target::Url(_)) {
+            if matches!(what, Target::Url(..)) {
                 page_loaded(w.id, before.iter().position(|b| *b == w.id).map(|i| titles[i].clone()));
             }
         } else if front && was.is_some() && front_window() == was {
