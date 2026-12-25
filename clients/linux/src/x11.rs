@@ -347,13 +347,19 @@ impl X11 {
             .map_or([0, 0], |g| [i32::from(g.width), i32::from(g.height)])
     }
 
-    /// The pointer does not go through this window.
-    pub fn takes_clicks(&self, w: Window) -> bool {
+    /// The pointer does not go through this window at that point of the screen.
+    pub fn takes_clicks(&self, w: &Win, px: f64, py: f64) -> bool {
+        let (x, y) = (px as i32 - w.rect[0], py as i32 - w.rect[1]);
         self.conn
-            .shape_get_rectangles(w, shape::SK::INPUT)
+            .shape_get_rectangles(w.id, shape::SK::INPUT)
             .ok()
             .and_then(|c| c.reply().ok())
-            .is_none_or(|r| !r.rectangles.is_empty())
+            .is_none_or(|r| {
+                r.rectangles.iter().any(|r| {
+                    let (dx, dy) = (x - i32::from(r.x), y - i32::from(r.y));
+                    (0..i32::from(r.width)).contains(&dx) && (0..i32::from(r.height)).contains(&dy)
+                })
+            })
     }
 
     /// Did `show_in_pictures` mark this window?

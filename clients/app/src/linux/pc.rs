@@ -92,7 +92,7 @@ pub fn window_at(px: f64, py: f64) -> Option<Win> {
     x.windows()
         .into_iter()
         .filter(|w| w.shown && w.contains(px, py))
-        .find(|w| w.managed || w.pid != me || x.takes_clicks(w.id))
+        .find(|w| w.managed || w.pid != me || x.takes_clicks(w, px, py))
 }
 
 fn windows_of(a: TargetBinding) -> Vec<Win> {

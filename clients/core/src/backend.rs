@@ -17,6 +17,8 @@ pub struct Frame {
     /// What changed since the last frame of this capture, `[x, y, w, h]` in
     /// frame pixels: empty when nothing did, None when unknown.
     pub changed: Option<Vec<i64>>,
+    /// The places inside `changed` that differ, each `[x, y, w, h]`.
+    pub spots: Vec<[i64; 4]>,
 }
 
 pub trait Capture {

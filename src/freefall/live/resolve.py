@@ -55,6 +55,7 @@ ROLE_WORDS: dict[str, set[str]] = {
     "button": BUTTON_ROLES,
     "link": {"AXLink", "link"},
     "checkbox": {"AXCheckBox", "checkbox"},
+    "answer": TEXT_ROLES,
     "tab": {"AXTab", "AXRadioButton", "tab"},
     "menu": {"AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXMenuBarItem", "menuitem"},
 }
@@ -116,6 +117,78 @@ INTERACTIVE = (
 )
 
 
+# A terminal or a remote desktop takes keys once it is clicked, but often has no
+# element of its own: one inside a web page is a single picture. What does have
+# the name is the "Terminal" menu, or a sentence that mentions a terminal.
+KEY_SURFACE = re.compile(
+    r"\b(terminals?|consoles?|shell|konsole|xterm|attackbox|command[ -]?lines?|command prompt|shell prompt|"
+    r"remote desktops?|virtual machine|vm|vnc)\b",
+    re.I,
+)
+# "Terminal menu", "terminal icon": something that is about it.
+NOT_THE_SURFACE = {"button", "link", "checkbox", "tab", "menu", "icon", "launcher", "setting", "heading", "title"}
+MIN_SURFACE = 200  # a canvas smaller than this, in pixels, is a drawing
+LONG_TEXT = 8  # words
+
+
+# What scrolls, named as a place: "the page", "left side", "question list".
+PAGE = re.compile(r"\b(pages?|website|panes?|panels?|side|document|article|questions?|content|column|half)\b", re.I)
+SIDES = {"left": 0.25, "right": 0.75}
+LABEL_ABOVE, LABEL_FAR = 120, 260  # pixels up from a field to its label, from a button to its question
+
+
+def is_key_surface(target: str) -> bool:
+    return bool(KEY_SURFACE.search(target)) and not NOT_THE_SURFACE & set(words(target))
+
+
+def largest(candidates: list[dict], role: str) -> dict | None:
+    fits = [c for c in candidates if c.get("role") == role and min(c.get("w", 0), c.get("h", 0)) > 0]
+    return max(fits, key=lambda c: c["w"] * c["h"], default=None)
+
+
+def inside(c: dict, x: float, y: float) -> bool:
+    return c["x"] <= x < c["x"] + c["w"] and c["y"] <= y < c["y"] + c["h"]
+
+
+def page_point(target: str, candidates: list[dict]) -> tuple[dict, int, int] | None:
+    """Where the wheel moves the page `target` names: a point of it that no
+    remote desktop, picture or second page covers."""
+    page = largest(candidates, "document")
+    if page is None or not PAGE.search(target):
+        return None
+    area = page["w"] * page["h"]
+    covers = [
+        c
+        for c in candidates
+        if c is not page
+        and c.get("role") in ("document", "canvas", "terminal", "combobox")
+        and c.get("w", 0) * c.get("h", 0) < area
+    ]
+    side = next((SIDES[w] for w in words(target) if w in SIDES), None)
+    y = page["y"] + page["h"] // 2
+    for part in [side] if side else [0.5, 0.25, 0.75, 0.12, 0.88]:
+        x = page["x"] + int(page["w"] * part)
+        if side or not any(inside(c, x, y) for c in covers):
+            return page, x, y
+    return None
+
+
+def label_of(c: dict, candidates: list[dict]) -> str:
+    """The text a person reads as the label of a field or button: the nearest
+    one above it, such as the question over an answer box."""
+    far = LABEL_ABOVE if c.get("role") in TEXT_ROLES else LABEL_FAR
+    best, gap = "", far + 1
+    for t in candidates:
+        if t.get("role") not in STATIC_ROLES:
+            continue
+        text = candidate_text(t)
+        up = c.get("y", 0) - (t.get("y", 0) + t.get("h", 0))
+        beside = t.get("x", 0) < c.get("x", 0) + c.get("w", 0) and c.get("x", 0) < t.get("x", 0) + t.get("w", 0)
+        if beside and -4 <= up < gap and len(words(text)) > 1:
+            best, gap = text, up
+    return best
+
+
 def words(text: str) -> list[str]:
     out = []
     for w in re.findall(r"[a-z0-9]+", text.lower()):
@@ -146,8 +219,8 @@ def describe(c: dict) -> str:
     return f"{c.get('role', '')} '{name}'".strip()
 
 
-def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) -> float:
-    cw = set(words(candidate_text(c)))
+def score_candidate(target_words: list[str], roles: set[str] | None, c: dict, label: str = "") -> float:
+    cw = set(words(candidate_text(c) + " " + label))
     if not target_words:
         s = 0.6 if roles else 0.0
     else:
@@ -159,7 +232,8 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
     if roles:
         s = s + 0.3 if role in roles else s * 0.5
     if role in STATIC_ROLES:
-        s *= 0.8
+        # A sentence that mentions the word is not the thing the user means.
+        s *= 0.4 if 0 < len(target_words) < 3 and len(words(candidate_text(c))) > LONG_TEXT else 0.8
     elif role not in INTERACTIVE:
         s *= 0.6
     if c.get("w", 1) <= 0 or c.get("h", 1) <= 0:
@@ -167,8 +241,12 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
     return min(s, 1.0)
 
 
-def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | None:
-    """Best AX candidate for a description, with ordinals ("second result")."""
+def match_ax(
+    target: str, candidates: list[dict], threshold: float = 0.5, near: tuple[int, int] | None = None
+) -> tuple[dict, float] | None:
+    """Best AX candidate for a description, with ordinals ("second result").
+    `near`: where the last click was; of buttons that are all alike, the one
+    below it is meant."""
     toks = words(target)
     if not toks:  # a sign ("×", "+", "="), or a script `words` does not read: only the exact name
         name = target.strip().casefold()
@@ -182,7 +260,12 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
         if t in ROLE_WORDS:
             roles = (roles or set()) | ROLE_WORDS[t]
     content = [t for t in toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS]
-    scored = [(score_candidate(content, roles, c), c) for c in candidates]
+    # "the answer box for the root user question": the words are above the box.
+    labelled = roles is not None and len(content) > 1
+    scored = [
+        (score_candidate(content, roles, c, label_of(c, candidates) if labelled and c.get("role") in roles else ""), c)
+        for c in candidates
+    ]
     scored = [(s, c) for s, c in scored if s > 0]
     if not scored:
         return None
@@ -193,6 +276,12 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
         # Equal matches: what sits in an open menu, popover, sheet or dialog
         # wins (it is on top; the one behind may be covered), then the higher.
         s, c = max(scored, key=lambda sc: (sc[0], bool(sc[1].get("layer")), -sc[1].get("y", 0)))
+        if near and not c.get("layer") and c.get("role") in BUTTON_ROLES:
+            alike = [
+                b for t, b in scored if t == s and b["role"] == c["role"] and candidate_text(b) == candidate_text(c)
+            ]
+            below = [b for b in alike if 0 <= b["y"] - near[1] < LABEL_FAR]
+            c = min(below, key=lambda b: b["y"], default=c)
         return c, s
     # Ordinals: among good matches, keep the most common role (rows of
     # results rather than the heading that also says "results"), then count
@@ -293,9 +382,14 @@ class Resolver:
         self.frame = frame
         self.chooser = chooser  # a Decider; None disables the choice tier
         self.max_choices = max_choices
+        self.field: tuple[int, int] | None = None  # the text field found last
         self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
 
     def _found(self, c: dict, via: str, t0: float, score: float) -> Found:
+        if c.get("role") in TEXT_ROLES and c.get("role") != "document":
+            self.field = int(c["x"] + c["w"] / 2), int(c["y"] + c["h"] / 2)
+        elif c.get("role") not in BUTTON_ROLES:
+            self.field = None
         return Found(
             int(c["x"] + c["w"] / 2),
             int(c["y"] + c["h"] / 2),
@@ -366,12 +460,24 @@ class Resolver:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def find_page(self, target: str) -> Found | None:
+        """Where to turn the wheel for "the page" or "the left side"."""
+        t0 = time.perf_counter()
+        cands = await self.ax_query() if self.ax_query is not None else None
+        at = page_point(target, cands or [])
+        if at is None:
+            return None
+        self.field = None  # what was found before moves away
+        page, x, y = at
+        return Found(x, y, describe(page), "ax", (time.perf_counter() - t0) * 1000, 1.0, "document")
+
     async def find(self, target: str, *, wait_s: float = 1.5) -> Found | None:
         """AX first (retrying briefly: the element may be about to appear),
         then the grounder."""
         t0 = time.perf_counter()
         deadline = t0 + wait_s
         cands: list[dict] | None = None
+        surface = is_key_surface(target)
         while self.ax_query is not None:
             # A table can arrive while the client is answering ax.query.
             previous = self.elements.latest if self.elements is not None else None
@@ -379,16 +485,20 @@ class Resolver:
             cands = await self.ax_query()
             if cands is None:  # client cannot answer AX queries
                 break
-            m = match_ax(target, cands)
+            if surface:
+                own = largest(cands, "terminal")
+                m = (own, 1.0) if own else None
+            else:
+                m = match_ax(target, cands, near=self.field)
             if m:
                 c, s = m
                 self.stats["ax"] += 1
                 return self._found(c, "ax", t0, s)
             remaining = deadline - time.perf_counter()
-            if remaining <= 0:
-                break
+            if remaining <= 0 or surface and largest(cands, "document"):
+                break  # in a web page it will not get an element
             await self._wait_for_retry(target, previous, min(AX_POLL_S, remaining), seq)
-        if cands and self.chooser is not None:
+        if cands and self.chooser is not None and not surface:
             c = await self._choose(target, cands)
             if c is not None:
                 self.stats["ax_choice"] += 1
@@ -405,5 +515,9 @@ class Resolver:
                 return Found(
                     pt[0], pt[1], target, f"grounder:{self.grounder.name}", (time.perf_counter() - t0) * 1000, 0.7
                 )
+        canvas = largest(cands or [], "canvas") if surface else None
+        if canvas and min(canvas["w"], canvas["h"]) >= MIN_SURFACE:
+            self.stats["ax"] += 1
+            return self._found(canvas, "ax", t0, 0.6)
         self.stats["miss"] += 1
         return None

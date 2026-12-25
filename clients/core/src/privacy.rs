@@ -258,9 +258,9 @@ pub fn dialog_text(d: &AxNode, binding: TargetBinding) -> String {
 }
 
 pub const MAX_ELEMENTS: usize = 150;
-const CONTROLS: [&str; 13] = [
+const CONTROLS: [&str; 14] = [
     "button", "field", "link", "tab", "menuitem", "cell", "row", "checkbox", "radio", "combobox", "slider", "document",
-    "terminal",
+    "terminal", "canvas",
 ];
 const CONTENT: [&str; 2] = ["text", "image"];
 

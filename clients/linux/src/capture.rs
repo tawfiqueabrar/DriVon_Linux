@@ -290,6 +290,7 @@ impl Capture for X11Capture {
             height: img.height,
             owner,
             changed: Some(changed),
+            spots: self.changes.spots.clone(),
         })
     }
 }

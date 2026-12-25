@@ -457,6 +457,7 @@ impl Capture for WaylandCapture {
             height: img.height,
             owner: None,
             changed: Some(changed),
+            spots: self.changes.spots.clone(),
         })
     }
 }

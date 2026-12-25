@@ -85,6 +85,8 @@ impl Screen {
 struct Window {
     id: u32,
     interactive: Option<bool>,
+    /// The parts that take clicks, once set. None: all of it.
+    takes: Option<Option<Vec<[i32; 4]>>>,
     shown: bool,
     in_pictures: bool,
     pointing: bool,
@@ -141,6 +143,7 @@ impl Window {
         Some(Window {
             id,
             interactive: None,
+            takes: None,
             shown: false,
             in_pictures: false,
             pointing: false,
@@ -165,22 +168,33 @@ impl Window {
             };
             self.in_pictures = in_pictures;
         }
-        if self.interactive != Some(s.interactive) {
-            let _ = if s.interactive {
-                c.shape_mask(shape::SO::SET, shape::SK::INPUT, self.id, 0, 0, x11rb::NONE)
-            } else {
-                c.shape_rectangles(
-                    shape::SO::SET,
-                    shape::SK::INPUT,
-                    ClipOrdering::UNSORTED,
-                    self.id,
-                    0,
-                    0,
-                    &[],
-                )
+        // The label at the arrow takes clicks on its Stop button alone: the rest
+        // of it lies over the very thing DriVon is about to click.
+        let takes = match s.interactive {
+            false => Some(vec![]),
+            true if s.key == Key::Buddy => Some(s.hits.iter().map(|h| within(h.0, s.rect)).collect()),
+            true => None,
+        };
+        if self.takes.as_ref() != Some(&takes) {
+            let (set, input) = (shape::SO::SET, shape::SK::INPUT);
+            let _ = match &takes {
+                None => c.shape_mask(set, input, self.id, 0, 0, x11rb::NONE),
+                Some(parts) => {
+                    let parts: Vec<Rectangle> = parts
+                        .iter()
+                        .map(|p| Rectangle {
+                            x: p[0] as i16,
+                            y: p[1] as i16,
+                            width: p[2] as u16,
+                            height: p[3] as u16,
+                        })
+                        .collect();
+                    c.shape_rectangles(set, input, ClipOrdering::UNSORTED, self.id, 0, 0, &parts)
+                }
             };
-            self.interactive = Some(s.interactive);
+            self.takes = Some(takes);
         }
+        self.interactive = Some(s.interactive);
         let (x, y) = (s.rect.x.round() as i32, s.rect.y.round() as i32);
         let (w, h) = s
             .pixels
@@ -228,6 +242,17 @@ impl Window {
             self.pointing = on;
         }
     }
+}
+
+/// A part of the screen as a part of the window at `window`.
+fn within(part: Rect, window: Rect) -> [i32; 4] {
+    let at = |a: f64, b: f64| (a - b).floor() as i32;
+    [
+        at(part.x, window.x),
+        at(part.y, window.y),
+        part.w.ceil() as i32,
+        part.h.ceil() as i32,
+    ]
 }
 
 /// The parts of a picture that are drawn where nothing can be see-through,

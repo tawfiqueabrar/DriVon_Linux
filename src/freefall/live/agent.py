@@ -41,10 +41,14 @@ Act with tools as soon as the request is clear, even mid-sentence; harmless step
 
 Tools:
 - act(lines): run Freefall command lines in order, one per item:
-    click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
+    click @"target"    double @"target"    move @"target"    scroll @"page" 0 600
     type "text"        press enter         press {_SHORTCUT}+a       wait 300
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
+  To run a command in a terminal, also one in a remote desktop or inside a web page: click @"terminal", then type "the command", then press enter. It has no field, and typing works there all the same. Do it yourself instead of telling the user what to type. If the text does not appear in the terminal, click inside it and type again.
+  Commands are typed exactly: lowercase unless the user says otherwise, no full stop at the end, and spoken symbols as signs: dash or minus -, double dash --, dot ., slash /, backslash \\, underscore _, pipe |, star *, tilde ~, dollar $, quote ", single quote ', greater than >, space. "ls dash la" is ls -la, "cat readme dot txt" is the file as it is spelled on the screen (README.txt).
+  scroll X-amount Y-amount are in pixels: 0 600 goes down most of a screen, 0 -600 back up. Name the part that should move: scroll @"left page" 0 600 when the screen has two halves.
+  When the same button stands there several times, say which: click @"Check button under the question about the root user". The same for fields: click @"answer box for the question about listing a directory".
   To open or switch to an app, a folder or a website: open "Chrome", open "Downloads", open "https://example.com". Never use the Start menu, Spotlight or the app switcher for that.
   If a shortcut with ctrl, alt or cmd is refused, click the button or menu item instead.
 - find(target): check whether an element exists and where; returns a ref like t1.
@@ -130,6 +134,7 @@ REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 # word right after it: `point "instruction"` is text and stays verbatim.
 REF_VERBS = POINTER | {"point"}
 RAW_TOLERANCE_PX = 16
+FEW_NOTCHES, NOTCH = 20, 120
 
 
 @dataclass
@@ -646,7 +651,8 @@ class LiveAgent:
                 parts.append(resolved[pos : m.start()])
                 desc = m.group(1) or m.group(2)
                 if desc:
-                    f = await self.resolver.find(desc)
+                    f = await self.resolver.find_page(desc) if verb == "scroll" else None
+                    f = f or await self.resolver.find(desc)
                     if f is None:
                         return None, f"could not find {desc!r} on screen"
                     self._ref(f)
@@ -664,6 +670,9 @@ class LiveAgent:
             return None, f"bad line {line!r}: {p.reason}"
         if p is None:
             return None, f"not a command: {line!r}"
+        if p.verb == "scroll" and max(abs(p.args["dx"]), abs(p.args["dy"])) <= FEW_NOTCHES:
+            a = p.args  # "scroll down 5" is turns of the wheel, not five pixels
+            resolved = f"scroll {a['x']} {a['y']} {a['dx'] * NOTCH} {a['dy'] * NOTCH}"
         if p.verb in POINTER:
             pts = (
                 [(p.args["x1"], p.args["y1"]), (p.args["x2"], p.args["y2"])]
@@ -710,6 +719,13 @@ class LiveAgent:
                         return {"ok": False, "done": done, "error": err}
                     out = await self.s.live_act([resolved])
                     status = out[-1] if out else "no result"
+                    if status.endswith("(error: stale_target)"):
+                        # The screen moved while the line was on its way and
+                        # nothing was posted: look for the target once more.
+                        again, err = await self._resolve_line(line.strip())
+                        if not err:
+                            out = await self.s.live_act([again])
+                            status = out[-1] if out else "no result"
                     done.append(status)
                     self.last_act_t = self.s.clock.now()
                     if act_failed(status):

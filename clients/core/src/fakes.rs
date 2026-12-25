@@ -72,6 +72,7 @@ impl Capture for FakeCapture {
             height: FIXTURE_SIZE[1],
             owner,
             changed: None,
+            spots: vec![],
         })
     }
 }

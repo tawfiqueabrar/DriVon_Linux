@@ -121,6 +121,8 @@ def use() -> None:
         "live": [
             {"after_chunks": 20, "lines": ['open "Calculator"']},
             {"after_chunks": 90, "lines": ['click @"7"', 'click @"×"', 'click @"6"']},
+            # Its own label stands where it clicked last: it must not be in the way.
+            {"after_chunks": 125, "lines": ['click @"6"']},
             {"after_chunks": 160, "lines": ["press enter"]},
         ],
     }

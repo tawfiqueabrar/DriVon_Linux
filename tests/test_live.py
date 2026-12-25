@@ -2,6 +2,7 @@
 
 import array
 import asyncio
+import types
 import base64
 import json
 import math
@@ -72,7 +73,10 @@ def test_match_ax_reads_the_windows_clients_roles():
     assert get("second result") == "result-2"
     assert get("last result") == "result-3"
     assert get("send button") is None
-    tabs = [dict(role="tab", title="Mail", x=0, y=0, w=60, h=20), dict(role="link", title="Mail", x=0, y=90, w=60, h=20)]
+    tabs = [
+        dict(role="tab", title="Mail", x=0, y=0, w=60, h=20),
+        dict(role="link", title="Mail", x=0, y=90, w=60, h=20),
+    ]
     assert match_ax("mail tab", tabs)[0]["role"] == "tab"
     assert match_ax("mail link", tabs)[0]["role"] == "link"
 
@@ -1433,3 +1437,128 @@ def test_match_ax_finds_a_button_whose_name_is_only_a_sign():
     ]
     assert match_ax("×", items) == (items[2], 1.0)
     assert match_ax("÷", items) is None
+
+
+def test_a_terminal_is_where_the_keys_go_not_what_mentions_it():
+    page = {"role": "document", "title": "Linux CLI", "x": 0, "y": 100, "w": 1400, "h": 700}
+    says = {"role": "text", "title": "Who needs a GUI when we have a Linux command-line terminal?", "x": 10, "y": 200}
+    says |= {"w": 500, "h": 20}
+    menu = {"role": "menuitem", "title": "Terminal", "x": 100, "y": 20, "w": 60, "h": 20}
+    canvas = {"role": "canvas", "title": "", "x": 700, "y": 100, "w": 700, "h": 700}
+    own = {"role": "terminal", "title": "Terminal", "x": 0, "y": 40, "w": 1400, "h": 800}
+
+    class Points:
+        name, asked = "vision", 0
+
+        async def locate(self, target, frame):
+            self.asked += 1
+            return 1000, 300
+
+    def find(target, elements, grounder=None):
+        async def ax():
+            return elements
+
+        r = Resolver(ax, grounder, lambda: object() if grounder else None)
+        return asyncio.run(r.find(target, wait_s=0))
+
+    # A terminal window: its text area, not its menu, unless the menu is meant.
+    for name in ("terminal", "the terminal window", "command line"):
+        found = find(name, [menu, own])
+        assert (found.x, found.y, found.role) == (700, 440, "terminal")
+    assert find("terminal menu", [menu, own]).role == "menuitem"
+    # In a web page: what the picture shows, else the largest canvas, never the text.
+    grounder = Points()
+    assert (find("terminal", [page, says, canvas], grounder).x, grounder.asked) == (1000, 1)
+    assert find("terminal", [page, says, canvas]).role == "canvas"
+    assert find("terminal", [page, says]) is None
+    # A long sentence is found by what it says, not by one of its words.
+    assert match_ax("GUI", [says]) is None
+    assert match_ax("who needs a GUI text", [says])[0] is says
+
+
+def room():
+    """A page of questions, each with its box and its own Check button, beside a remote desktop."""
+    items = [
+        {"role": "document", "title": "Room", "x": 0, "y": 100, "w": 1400, "h": 700},
+        {"role": "canvas", "title": "", "x": 700, "y": 100, "w": 700, "h": 700},
+    ]
+    for i, q in enumerate(("Which command lists a directory?", "Which command filters the logs?")):
+        y = 200 + 200 * i
+        items += [
+            {"role": "text", "title": q, "x": 20, "y": y, "w": 400, "h": 20},
+            {"role": "field", "title": "", "x": 20, "y": y + 30, "w": 600, "h": 30},
+            {"role": "button", "title": "Check", "x": 20, "y": y + 70, "w": 60, "h": 30},
+        ]
+    return items
+
+
+def test_an_answer_box_is_found_by_its_question_and_check_is_the_one_below_it():
+    async def run():
+        async def ax():
+            return room()
+
+        r = Resolver(ax, None, lambda: None)
+        found = []
+        for target in (
+            "answer box for filters the logs",
+            "Check",
+            "answer box for the command that lists a directory",
+            "Check",
+        ):
+            f = await r.find(target, wait_s=0)
+            found.append((f.role, f.y))
+        return found
+
+    assert asyncio.run(run()) == [("field", 445), ("button", 485), ("field", 245), ("button", 285)]
+
+
+def test_the_wheel_turns_over_the_page_not_over_the_remote_desktop():
+    from freefall.live.resolve import page_point
+
+    items = room()
+    for target in ("page", "the web page", "left page"):
+        _, x, y = page_point(target, items)
+        assert x < 700 and 100 < y < 800, target
+    assert page_point("page", items[:1])[1] == 700
+    assert page_point("results list", items) is None
+
+
+def test_a_few_steps_of_scrolling_are_turns_of_the_wheel():
+    size = types.SimpleNamespace(width=1400, height=800)
+
+    async def run(line):
+        async def ax():
+            return room()
+
+        agent = LiveAgent.__new__(LiveAgent)
+        agent.resolver, agent.refs = Resolver(ax, None, lambda: None), {}
+        agent._ref = lambda f: agent.refs.setdefault("r1", f)
+        agent.s = types.SimpleNamespace(ring=types.SimpleNamespace(newest=lambda: size))
+        line, err = await agent._resolve_line(line)
+        assert err is None, err
+        return line.split()[-1]
+
+    assert asyncio.run(run('scroll @"page" 0 5')) == "600"
+    assert asyncio.run(run('scroll @"page" 0 -3')) == "-360"
+    assert asyncio.run(run('scroll @"page" 0 600')) == "600"
+
+
+def test_a_click_the_screen_overtook_is_looked_for_and_made_once_more():
+    async def run(overtaken):
+        s, _ = local_session()
+        agent = LiveAgent.__new__(LiveAgent)
+        agent.s, agent.refs = s, {}
+        agent.act_lock = asyncio.Lock()
+        agent.denials, agent.last_act_t = 0, None
+        seen = []
+
+        async def live_act(lines):
+            seen.append(lines[0])
+            return [f"{lines[0]} (error: stale_target)" if len(seen) <= overtaken else f"{lines[0]} (ok)"]
+
+        s.live_act = live_act
+        out = await agent.tool_act(["press return"])
+        return out["ok"], len(seen)
+
+    assert asyncio.run(run(1)) == (True, 2)
+    assert asyncio.run(run(9)) == (False, 2)

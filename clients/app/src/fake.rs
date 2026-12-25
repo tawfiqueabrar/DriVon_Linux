@@ -120,6 +120,7 @@ impl Capture for Hands {
             height: FIXTURE_SIZE[1],
             owner,
             changed: Some(vec![]),
+            spots: vec![],
         })
     }
 }

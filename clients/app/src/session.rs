@@ -172,6 +172,7 @@ struct Shot {
     display: u32,
     windows: Option<u32>,
     changed: Option<Vec<i64>>,
+    spots: Vec<[i64; 4]>,
     at: f64,
 }
 
@@ -323,6 +324,9 @@ const FIRST_LOOK: f64 = 1.2;
 const CAPTURE_RESTS: f64 = 30.0;
 /// A command older than this is dropped when its target changed meanwhile.
 const STALE: f64 = 1.5;
+/// How close to the target a change counts, in pixels of the picture. The
+/// answer box just above a button changes with every letter.
+const NEAR: i64 = 8;
 
 struct Run {
     cfg: Config,
@@ -356,7 +360,7 @@ struct Run {
     ticket: Arc<AtomicU64>,
     seen: HashSet<String>,
     seq: u32,
-    frames: VecDeque<(u32, f64, Mapping, Option<Vec<i64>>)>,
+    frames: VecDeque<(u32, f64, Mapping, Option<Vec<[i64; 4]>>)>,
     last_sent: f64,
     tables: VecDeque<(String, Vec<AxElement>)>,
     table_n: u64,
@@ -1062,7 +1066,7 @@ impl Run {
             meta["windows"] = json!(w);
         }
         self.send(ev::FRAME_META, &meta)?;
-        self.frames.push_back((self.seq, s.at, map, s.changed));
+        self.frames.push_back((self.seq, s.at, map, s.changed.map(|_| s.spots)));
         if self.frames.len() > 64 {
             self.frames.pop_front();
         }
@@ -1095,10 +1099,9 @@ impl Run {
         clock::now() - base.1 > STALE
             && self.frames.iter().filter(|f| f.0 > base.0).any(|f| match &f.3 {
                 None => true,
-                Some(r) if r.len() == 4 => {
-                    x + 48 >= r[0] && x - 48 <= r[0] + r[2] && y + 48 >= r[1] && y - 48 <= r[1] + r[3]
-                }
-                Some(_) => false,
+                Some(spots) => spots.iter().any(|r| {
+                    x + NEAR >= r[0] && x - NEAR <= r[0] + r[2] && y + NEAR >= r[1] && y - NEAR <= r[1] + r[3]
+                }),
             })
     }
 
@@ -1614,6 +1617,7 @@ fn one_shot(
         display,
         windows: plan.windows,
         changed: f.changed,
+        spots: f.spots,
         at,
     })
 }

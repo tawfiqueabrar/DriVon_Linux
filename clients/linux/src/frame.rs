@@ -161,6 +161,9 @@ pub const JPEG_QUALITY: u8 = 75;
 pub struct Changes {
     size: (u32, u32),
     grid: Vec<u8>,
+    /// The places that differed last time, each `[x, y, w, h]`. The box around
+    /// them all also holds much that did not change.
+    pub spots: Vec<[i64; 4]>,
 }
 
 /// One grid cell is this many pixels wide and high.
@@ -186,12 +189,19 @@ impl Changes {
         let grid: Vec<u8> = sums.iter().map(|(s, n)| (s / (*n).max(1)) as u8).collect();
         let old = std::mem::replace(&mut self.grid, grid);
         if std::mem::replace(&mut self.size, (img.width, img.height)) != (img.width, img.height) {
+            self.spots = vec![[0, 0, w as i64, h as i64]];
             return vec![0, 0, w as i64, h as i64];
         }
+        self.spots.clear();
         let mut hit: Option<[usize; 4]> = None;
         for (i, (a, b)) in old.iter().zip(&self.grid).enumerate() {
             if a.abs_diff(*b) > 2 {
                 let (x, y) = (i % cols, i / cols);
+                let (left, top) = ((x * CELL) as i64, (y * CELL) as i64);
+                match self.spots.last_mut() {
+                    Some(s) if s[1] == top && s[0] + s[2] == left => s[2] += CELL as i64,
+                    _ => self.spots.push([left, top, CELL as i64, CELL as i64]),
+                }
                 let r = hit.get_or_insert([x, y, x, y]);
                 *r = [r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)];
             }
@@ -394,6 +404,16 @@ mod tests {
             }
         }
         assert_eq!(c.next(&img), [32, 16, 32, 16]);
+        assert_eq!(c.spots, [[32, 16, 32, 16]], "neighbours are one spot");
+        for x in [0, 90] {
+            for y in 0..16 {
+                for x in x..x + 8 {
+                    img.data[(y * 100 + x) * 4 + 1] = 255;
+                }
+            }
+        }
+        assert_eq!(c.next(&img), [0, 0, 100, 16]);
+        assert_eq!(c.spots, [[0, 0, 16, 16], [80, 0, 32, 16]], "not what lies between them");
         assert!(c.next(&img).is_empty());
         assert_eq!(c.next(&Bgra::black(60, 60)), [0, 0, 60, 60]);
     }

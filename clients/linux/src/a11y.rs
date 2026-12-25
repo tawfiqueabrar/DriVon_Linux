@@ -45,6 +45,10 @@ const MAX_NODES: usize = 1500;
 const MAX_DEPTH: usize = 50;
 /// Children looked at of one parent: lists of thousands show a few dozen.
 const MAX_CHILDREN: usize = 400;
+/// With more children than this, only those on the screen are read: a long
+/// page has its questions after hundreds of paragraphs that nobody sees.
+const FEW_CHILDREN: usize = 60;
+const MAX_LISTED: usize = 6000;
 const MAX_TEXT: i32 = 500;
 /// Elements asked about at once. An app answers in the thread that draws it:
 /// with more, it could do nothing else until it had answered them all.
@@ -171,6 +175,8 @@ type Origin = Option<[i32; 2]>;
 
 const PASSWORD: u32 = 40;
 const PARAGRAPH: u32 = 73;
+const SECTION: u32 = 85;
+const LABEL: u32 = 29;
 
 /// An AtspiRole to the words the brain knows.
 pub fn role(role: u32, states: &[u32]) -> &'static str {
@@ -180,6 +186,7 @@ pub fn role(role: u32, states: &[u32]) -> &'static str {
         61 | 77 | 79 | 40 if editable || role == PASSWORD || role == 79 => "field",
         61 => "text",
         60 => "terminal",
+        6 => "canvas",
         82 | 92..=96 => "document",
         88 => "link",
         37 => "tab",
@@ -241,6 +248,8 @@ struct Node {
 #[derive(Clone)]
 pub struct Bus {
     conn: Connection,
+    /// The size of the whole screen. [0, 0]: not known.
+    screen: [i32; 2],
 }
 
 impl Bus {
@@ -277,7 +286,7 @@ impl Bus {
                 .build()
                 .await
                 .map_err(e)?;
-            Ok(Bus { conn })
+            Ok(Bus { conn, screen: [0, 0] })
         })
     }
 
@@ -328,6 +337,33 @@ impl Bus {
             .map(|(x, y, w, h)| [x + dx, y + dy, w, h])
     }
 
+    /// The text of an element, its beginning if it is long. Firefox answers
+    /// with nothing when asked for more than there is.
+    async fn read_text(&self, o: &Obj) -> Option<String> {
+        let long = self.prop::<i32>(o, TEXT, "CharacterCount").await?;
+        self.call::<_, String>(o, TEXT, "GetText", &(0i32, long.clamp(0, MAX_TEXT)))
+            .await
+            .ok()
+    }
+
+    /// Something with a size of its own that lies outside the screen.
+    fn off_screen(&self, r: [i32; 4]) -> bool {
+        let [w, h] = self.screen;
+        w > 0 && r[2] > 0 && r[3] > 0 && (r[0] >= w || r[1] >= h || r[0] + r[2] <= 0 || r[1] + r[3] <= 0)
+    }
+
+    /// Of many children, those on the screen.
+    async fn seen_kids(&self, mut kids: Vec<Obj>, window: Origin) -> Vec<Obj> {
+        if kids.len() > FEW_CHILDREN && self.screen[0] > 0 {
+            kids.truncate(MAX_LISTED);
+            let at = in_turns(kids.iter().map(|k| self.extents(k, window))).await;
+            let mut at = at.into_iter();
+            kids.retain(|_| at.next().flatten().is_none_or(|r| !self.off_screen(r)));
+        }
+        kids.truncate(MAX_CHILDREN);
+        kids
+    }
+
     async fn basics(&self, o: Obj) -> Option<Node> {
         let (a, b) = join(
             self.call::<_, Vec<u32>>(&o, ACCESSIBLE, "GetState", &()),
@@ -363,19 +399,16 @@ impl Bus {
         };
         let text = async {
             let wanted = !secret && matches!(role(n.role, &n.states), "field" | "terminal");
-            if wanted {
-                self.call::<_, String>(&o, TEXT, "GetText", &(0i32, MAX_TEXT))
-                    .await
-                    .ok()
-            } else {
-                None
-            }
+            if wanted { self.read_text(&o).await } else { None }
         };
         let (name, rect, kids, text) = join4(name, self.extents(&o, window), kids, text).await;
         n.name = name.unwrap_or_default();
         n.rect = rect.unwrap_or_default();
         n.kids = kids;
-        n.kids.truncate(MAX_CHILDREN);
+        if self.off_screen(n.rect) {
+            n.kids.clear();
+        }
+        n.kids = self.seen_kids(std::mem::take(&mut n.kids), window).await;
         n.text = text;
         // GTK 4 calls a password field a plain text field: it shows dots.
         if n.text.as_deref().is_some_and(is_dots) {
@@ -385,6 +418,20 @@ impl Bus {
         // An icon button without a name may have a description.
         if n.name.trim().is_empty() && !secret && role(n.role, &n.states) != "group" {
             n.description = self.prop(&o, ACCESSIBLE, "Description").await.unwrap_or_default();
+        }
+        // Firefox gives a paragraph and a plain block no name: what they say is
+        // their text, where a picture or a link is one odd sign.
+        let block = n.role == SECTION;
+        if n.name.trim().is_empty()
+            && !secret
+            && (block || role(n.role, &n.states) == "text")
+            && !self.off_screen(n.rect)
+        {
+            let says = self.read_text(&o).await.unwrap_or_default().replace('\u{fffc}', " ");
+            n.name = says.trim().to_string();
+            if block && !n.name.is_empty() {
+                n.role = LABEL;
+            }
         }
         n
     }
@@ -448,13 +495,12 @@ impl Bus {
                 if n.role == PASSWORD {
                     return Some((self.extents(o, None).await, vec![]));
                 }
-                let mut kids = if has(&n.states, state::MANAGES_DESCENDANTS) {
+                let kids = if has(&n.states, state::MANAGES_DESCENDANTS) {
                     vec![]
                 } else {
                     self.children(o).await
                 };
-                kids.truncate(MAX_CHILDREN);
-                Some((None, kids))
+                Some((None, self.seen_kids(kids, None).await))
             }))
             .await;
             level = vec![];
@@ -648,6 +694,7 @@ impl Atspi {
     /// where things are inside their window.
     fn frames(&mut self, pid: u32) -> Vec<(Obj, Origin)> {
         let mut out = vec![];
+        self.bus.screen = self.x.as_ref().map_or([0, 0], X11::root_size);
         for root in self.roots(pid) {
             let bus = self.bus.clone();
             let local = *self.local.entry(root.bus.clone()).or_insert_with(|| {

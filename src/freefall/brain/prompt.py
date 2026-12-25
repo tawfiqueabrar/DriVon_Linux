@@ -41,6 +41,7 @@ _LINUX_SHORTCUTS = """- Press win (the Super key) to open the app search, ctrl+l
 - On this computer ctrl is the shortcut key. win (also called cmd) is the Super key: press it alone, never in a shortcut.
 - Use app menus by keyboard, never by clicking the menu bar: press the item's shortcut (ctrl+o, ctrl+s), or press alt to reach the menu bar, then the arrow keys and return.
 - Use ctrl+c and ctrl+v for the clipboard. press del removes the next character, press backspace the previous one.
+- A terminal, also one in a remote desktop or inside a web page, takes keys once it is clicked: click inside it, type "the command", then press return.
 - Shift+Delete deletes files permanently in file managers. Never use destructive shell commands."""
 
 _TEMPLATE = """You are Freefall, an agent that operates a {os_name} computer for the user by emitting short command lines. Each line is executed the moment you finish writing it, while you keep writing.
@@ -135,9 +136,9 @@ _WINDOWS_OPEN_LINES = """- To open an app or a folder, or to switch to an app, w
 - Prefer keyboard shortcuts inside an app: ctrl+l focuses a browser address bar, ctrl+t opens a new tab, ctrl+n a new window or document.
 - In a spreadsheet, type a whole table at once: \\t goes to the next cell and \\n to the next row (type "Item\\tPrice\\nMilk\\t2\\n")."""
 _LINUX_START_LINE = """- Press win (the Super key) to open the app search, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."""
-_LINUX_OPEN_LINES = _WINDOWS_OPEN_LINES.replace('open "Chrome", open "Notepad"', 'open "Firefox", open "Text Editor"').replace(
-    "the Start menu, win or alt+tab", "the app search, win or alt+tab"
-)
+_LINUX_OPEN_LINES = _WINDOWS_OPEN_LINES.replace(
+    'open "Chrome", open "Notepad"', 'open "Firefox", open "Text Editor"'
+).replace("the Start menu, win or alt+tab", "the app search, win or alt+tab")
 OPEN_COMMAND_LINE = (
     'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
     'open "Name"               (open an app or folder, or switch to an app: open "Safari")\n'
@@ -169,7 +170,7 @@ WINDOWS_BACKGROUND_HINT = (
 LINUX_BACKGROUND_HINT = (
     "Mode: background. You act inside app windows while the user keeps their own pointer and keyboard focus. "
     'Open or switch to an app with open "Name", then click a button, link, menu item or text field, or click a field '
-    'and type into it. Keys (press), drags and scrolling are refused in this mode: click the button or menu item '
+    "and type into it. Keys (press), drags and scrolling are refused in this mode: click the button or menu item "
     'instead, or put the address in open "https://...". An app you open comes into view, but the user\'s keyboard '
     "stays where it was."
 )
